@@ -4,7 +4,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { C } from "../lib/theme";
 import { API_BASE, logEvent } from "../lib/api";
-import { configurePurchases, getOfferings, purchasePackage, restorePurchases, refreshEntitlements } from "../lib/purchases";
+import { configurePurchases, isIdentified, getAppUserIdShort, getOfferings, purchasePackage, restorePurchases, refreshEntitlements } from "../lib/purchases";
 
 interface Props {
   token: string; plan: string; userId?: string;
@@ -92,6 +92,9 @@ interface PurchaseDebug {
   offeringFound: boolean;
   packageCount: number;
   errorCode: string | null;
+  syncAttempts?: number;
+  lastHttpStatus?: number | null;
+  rcUserId?: string | null;
 }
 
 export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack, trigger }: Props) {
@@ -104,6 +107,16 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
   // the long-press-title footer readout.
   const [debug, setDebug] = useState<PurchaseDebug | null>(null);
   const [debugVisible, setDebugVisible] = useState(false);
+  // IDENTITY FIX (feat/paywall-events bugfix): gates the purchase/restore
+  // buttons until RevenueCat is actually configured+identified as this
+  // user - see configurePurchases()/isIdentified() in lib/purchases. Stays
+  // false (buttons show "Loading...") whenever userId isn't known yet, so
+  // a purchase can never happen anonymously.
+  const [identityReady, setIdentityReady] = useState(false);
+  // "Finishing your upgrade..." shown while the post-purchase backend sync
+  // is retrying (set-plan-iap pending/non-2xx) - never implies the charge
+  // itself failed.
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   // MEASUREMENT (2026-10-21) - once per mount, not per render. Fires once
   // per purchasable tier actually shown (feat/paywall-events) so "which
@@ -124,12 +137,26 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
   // real Supabase user id here is what makes GET /v1/subscribers/{id} on the
   // server (app/api/set-plan-iap) able to look this purchase up at all - see
   // that route's own header comment.
-  React.useEffect(() => { try { configurePurchases(userId || undefined); refreshEntitlements(token); } catch {} }, []);
+  React.useEffect(() => {
+    let cancelled = false;
+    setIdentityReady(false);
+    (async () => {
+      try {
+        await configurePurchases(userId || undefined);
+      } catch {}
+      if (cancelled) return;
+      setIdentityReady(isIdentified(userId || undefined));
+      refreshEntitlements(token);
+    })();
+    return () => { cancelled = true; };
+  }, [userId, token]);
 
   async function subscribe(priceId: string, planId: string) {
     // Native Apple In-App Purchase via RevenueCat (no external checkout).
     if (planId === "free") return;
+    if (!identityReady) return; // CTA is disabled for this too; belt-and-suspenders.
     setLoading(planId);
+    setSyncNotice(null);
     const wanted =
       planId === "titan" ? `com.valuiq.titan.${(billing === "annual") ? "annual" : "monthly"}` :
       planId === "pro" ? `com.valuiq.pro.${(billing === "annual") ? "annual" : "monthly"}` :
@@ -162,24 +189,48 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
         Alert.alert("Plan unavailable", `Product requested: ${wanted}\nOffering found: yes\nPackages found: ${packageCount}\nNone matched this plan.`);
         setLoading(null); return;
       }
-      const res = await purchasePackage(token, pkg);
+      const res = await purchasePackage(token, pkg, (attempt, httpStatus) => {
+        // Retrying the backend sync only - the Apple/RC charge already
+        // happened and is never re-triggered here.
+        setSyncNotice("Finishing your upgrade...");
+        setDebug(d => ({
+          ...(d || { productId: wanted, offeringFound: true, packageCount, errorCode: null }),
+          syncAttempts: attempt,
+          lastHttpStatus: httpStatus,
+        }));
+      });
+      setSyncNotice(null);
       if (res.cancelled) {
         setDebug({ productId: wanted, offeringFound: true, packageCount, errorCode: null });
         logEvent(token, "purchase_cancelled", { tier: planId });
         setLoading(null); return;
       }
-      if (res.plan && res.plan !== "free") {
-        setDebug({ productId: wanted, offeringFound: true, packageCount, errorCode: null });
+      const rcUserId = await getAppUserIdShort();
+      if (res.syncStatus === "success" && res.plan && res.plan !== "free") {
+        setDebug({ productId: wanted, offeringFound: true, packageCount, errorCode: null, syncAttempts: res.attempts, lastHttpStatus: res.lastHttpStatus, rcUserId });
         logEvent(token, "purchase_succeeded", { tier: planId });
         Alert.alert("You're in!", "Your plan is now active. Enjoy ValuIQ!", [
           { text: "OK", onPress: () => onNavigate("dashboard") }
         ]);
+      } else if (res.syncStatus === "failed") {
+        // Every retry (2s/5s/10s/20s) is exhausted - the charge went
+        // through (purchasePackage only gets here after a real RC
+        // purchase succeeded), we just couldn't confirm it with our
+        // server yet. Never tell the user it was lost.
+        const errorCode = `sync_failed_${res.lastHttpStatus ?? "network"}`;
+        setDebug({ productId: wanted, offeringFound: true, packageCount, errorCode, syncAttempts: res.attempts, lastHttpStatus: res.lastHttpStatus, rcUserId });
+        logEvent(token, "purchase_failed", { tier: planId, errorCode });
+        Alert.alert(
+          "Purchase received",
+          "Your purchase went through. Confirming it with our server is taking longer than usual - please wait a minute and reopen the app, or tap Restore Purchases."
+        );
       } else {
-        setDebug({ productId: wanted, offeringFound: true, packageCount, errorCode: "sync_returned_free" });
+        setDebug({ productId: wanted, offeringFound: true, packageCount, errorCode: "sync_returned_free", syncAttempts: res.attempts, lastHttpStatus: res.lastHttpStatus, rcUserId });
         logEvent(token, "purchase_failed", { tier: planId, errorCode: "sync_returned_free" });
         Alert.alert("Purchase issue", "We couldn't confirm the purchase. If you were charged, tap Restore Purchases.");
       }
     } catch (e: any) {
+      setSyncNotice(null);
       const errorCode = e?.code != null ? String(e.code) : "unknown_error";
       setDebug({ productId: wanted, offeringFound, packageCount, errorCode });
       logEvent(token, "purchase_failed", { tier: planId, errorCode });
@@ -189,19 +240,24 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
   }
 
   async function handleRestore() {
+    if (!identityReady) return;
     setLoading("restore");
     logEvent(token, "restore_tapped", {});
     try {
-      const restored = await restorePurchases(token);
-      if (restored && restored !== "free") {
-        logEvent(token, "restore_succeeded", { tier: restored });
+      const outcome = await restorePurchases(token, () => setSyncNotice("Finishing your upgrade..."));
+      setSyncNotice(null);
+      if (outcome.status === "success" && outcome.plan && outcome.plan !== "free") {
+        logEvent(token, "restore_succeeded", { tier: outcome.plan });
         Alert.alert("Restored", "Your plan is active again.", [
           { text: "OK", onPress: () => onNavigate("dashboard") }
         ]);
+      } else if (outcome.status === "failed") {
+        Alert.alert("Still checking", "We couldn't confirm with our server yet. Please wait a minute and try Restore Purchases again.");
       } else {
         Alert.alert("Nothing to restore", "We didn't find a previous purchase on this Apple ID.");
       }
     } catch (e: any) {
+      setSyncNotice(null);
       Alert.alert("Restore failed", e?.message || "Please try again.");
     }
     setLoading(null);
@@ -232,10 +288,16 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
         {/* PURCHASE DEBUG READOUT (feat/paywall-events): appears after the
             first purchase attempt this screen-mount, so a failing sandbox
             purchase can be diagnosed from a screenshot alone. */}
+        {syncNotice && (
+          <View style={s.debugBox}>
+            <Text style={s.debugTxt}>{syncNotice}</Text>
+          </View>
+        )}
+
         {debug && (
           <View style={s.debugBox}>
             <Text style={s.debugTxt}>
-              DEBUG product={debug.productId || "(none)"} offering={debug.offeringFound ? "yes" : "no"} packages={debug.packageCount} error={debug.errorCode || "none"}
+              DEBUG product={debug.productId || "(none)"} offering={debug.offeringFound ? "yes" : "no"} packages={debug.packageCount} error={debug.errorCode || "none"} syncAttempts={debug.syncAttempts ?? "-"} lastHttpStatus={debug.lastHttpStatus ?? "-"} rcUserId={debug.rcUserId || "-"}
             </Text>
           </View>
         )}
@@ -260,8 +322,8 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
         </View>
 
         {/* RESTORE PURCHASES (Apple-required) */}
-        <TouchableOpacity onPress={handleRestore} disabled={loading==="restore"} style={s.restoreBtn}>
-          <Text style={s.restoreTxt}>{loading==="restore" ? "Restoring..." : "Restore Purchases"}</Text>
+        <TouchableOpacity onPress={handleRestore} disabled={!!loading || !identityReady} style={s.restoreBtn}>
+          <Text style={s.restoreTxt}>{!identityReady ? "Loading..." : loading==="restore" ? "Restoring..." : "Restore Purchases"}</Text>
         </TouchableOpacity>
         {/* ── PLAN, CARDS ── */}
         {PLANS.filter(p => !(p as any).comingSoon).map(p => {
@@ -338,12 +400,14 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
               {/* CTA */}
               {p.cta && !cur && (
                 <TouchableOpacity
-                  style={[s.cta, {backgroundColor: p.color, opacity: loading===p.id ? 0.7 : 1}]}
+                  style={[s.cta, {backgroundColor: p.color, opacity: (loading===p.id || !identityReady) ? 0.7 : 1}]}
                   onPress={() => { logEvent(token, "paywall_cta_tap", { tier: p.id, period: p.id === "lifetime" ? "one_time" : billing }); subscribe(priceId, p.id); }}
-                  disabled={!!loading}
+                  disabled={!!loading || !identityReady}
                   activeOpacity={0.85}
                 >
-                  {loading===p.id
+                  {!identityReady
+                    ? <Text style={s.ctaTxt}>Loading...</Text>
+                    : loading===p.id
                     ? <ActivityIndicator color="#000" size="small"/>
                     : <Text style={s.ctaTxt}>{p.cta}</Text>
                   }
@@ -397,7 +461,7 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
           {debugVisible && (
             <Text style={s.debugTxt}>
               {debug
-                ? `DEBUG product=${debug.productId || "(none)"} offering=${debug.offeringFound ? "yes" : "no"} packages=${debug.packageCount} error=${debug.errorCode || "none"}`
+                ? `DEBUG product=${debug.productId || "(none)"} offering=${debug.offeringFound ? "yes" : "no"} packages=${debug.packageCount} error=${debug.errorCode || "none"} syncAttempts=${debug.syncAttempts ?? "-"} lastHttpStatus=${debug.lastHttpStatus ?? "-"} rcUserId=${debug.rcUserId || "-"}`
                 : "DEBUG: no purchase attempt yet this session."}
             </Text>
           )}
