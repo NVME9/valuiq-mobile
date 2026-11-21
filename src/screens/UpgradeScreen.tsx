@@ -87,14 +87,33 @@ const PLANS = [
     cta:"Become a Founder" },
 ];
 
+interface PurchaseDebug {
+  productId: string;
+  offeringFound: boolean;
+  packageCount: number;
+  errorCode: string | null;
+}
+
 export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack, trigger }: Props) {
   const [billing, setBilling] = useState<"monthly"|"annual">("monthly");
   const [openFaq, setOpenFaq] = useState<number|null>(null);
   const [loading, setLoading] = useState<string|null>(null);
+  // PAYWALL DIAGNOSTICS (feat/paywall-events) - last purchase attempt's
+  // outcome, shown on-screen (not just in an Alert) so a failing sandbox
+  // purchase can be diagnosed from a screenshot. See s.debugBox below and
+  // the long-press-title footer readout.
+  const [debug, setDebug] = useState<PurchaseDebug | null>(null);
+  const [debugVisible, setDebugVisible] = useState(false);
 
-  // MEASUREMENT (2026-10-21) - once per mount, not per render.
+  // MEASUREMENT (2026-10-21) - once per mount, not per render. Fires once
+  // per purchasable tier actually shown (feat/paywall-events) so "which
+  // tier/price was on screen" is visible per-event, not just "paywall
+  // opened" - matches deal-ai-pro's app/api/events/route.ts {tier, price}
+  // shape for this event.
   useEffect(() => {
-    logEvent(token, "paywall_view", { trigger: trigger || "unknown" });
+    PLANS.filter(p => p.cta).forEach(p => {
+      logEvent(token, "paywall_view", { trigger: trigger || "unknown", tier: p.id, price: p.price });
+    });
   }, []);
 
   const isPaid = plan !== "free";
@@ -111,40 +130,71 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
     // Native Apple In-App Purchase via RevenueCat (no external checkout).
     if (planId === "free") return;
     setLoading(planId);
+    const wanted =
+      planId === "titan" ? `com.valuiq.titan.${(billing === "annual") ? "annual" : "monthly"}` :
+      planId === "pro" ? `com.valuiq.pro.${(billing === "annual") ? "annual" : "monthly"}` :
+      planId === "seller" ? `com.valuiq.seller.${(billing === "annual") ? "annual" : "monthly"}` :
+      planId === "lifetime" ? "com.valuiq.lifetime" : "";
+    logEvent(token, "purchase_started", { tier: planId, period: billing });
+    // Tracked outside the try so the catch block's debug readout (a real
+    // RevenueCat throw, e.g. mid-purchasePackage) still reports what was
+    // actually found before the failure, not a bogus/NaN placeholder.
+    let offeringFound = false;
+    let packageCount = 0;
     try {
       const offering = await getOfferings();
-      if (!offering) { Alert.alert("Unavailable", "Plans are loading. Please try again in a moment."); setLoading(null); return; }
-      const wanted =
-        planId === "titan" ? `com.valuiq.titan.${(billing === "annual") ? "annual" : "monthly"}` :
-        planId === "pro" ? `com.valuiq.pro.${(billing === "annual") ? "annual" : "monthly"}` :
-        planId === "seller" ? `com.valuiq.seller.${(billing === "annual") ? "annual" : "monthly"}` :
-        planId === "lifetime" ? "com.valuiq.lifetime" : "";
+      offeringFound = !!offering;
+      packageCount = offering?.availablePackages?.length ?? 0;
+      if (!offering) {
+        setDebug({ productId: wanted, offeringFound: false, packageCount: 0, errorCode: "no_offering" });
+        logEvent(token, "purchase_failed", { tier: planId, errorCode: "no_offering" });
+        Alert.alert("Plans still loading", `Product requested: ${wanted}\nOffering found: no\nTry again in a moment.`);
+        setLoading(null); return;
+      }
       const pkg = offering.availablePackages.find(
         (pk: any) => pk.product?.identifier === wanted
       ) || offering.availablePackages.find(
         (pk: any) => (pk.product?.identifier || "").includes(planId)
       );
-      if (!pkg) { Alert.alert("Unavailable", "This plan isn't available right now."); setLoading(null); return; }
+      if (!pkg) {
+        setDebug({ productId: wanted, offeringFound: true, packageCount, errorCode: "no_matching_package" });
+        logEvent(token, "purchase_failed", { tier: planId, errorCode: "no_matching_package" });
+        Alert.alert("Plan unavailable", `Product requested: ${wanted}\nOffering found: yes\nPackages found: ${packageCount}\nNone matched this plan.`);
+        setLoading(null); return;
+      }
       const res = await purchasePackage(token, pkg);
-      if (res.cancelled) { setLoading(null); return; }
+      if (res.cancelled) {
+        setDebug({ productId: wanted, offeringFound: true, packageCount, errorCode: null });
+        logEvent(token, "purchase_cancelled", { tier: planId });
+        setLoading(null); return;
+      }
       if (res.plan && res.plan !== "free") {
+        setDebug({ productId: wanted, offeringFound: true, packageCount, errorCode: null });
+        logEvent(token, "purchase_succeeded", { tier: planId });
         Alert.alert("You're in!", "Your plan is now active. Enjoy ValuIQ!", [
           { text: "OK", onPress: () => onNavigate("dashboard") }
         ]);
       } else {
+        setDebug({ productId: wanted, offeringFound: true, packageCount, errorCode: "sync_returned_free" });
+        logEvent(token, "purchase_failed", { tier: planId, errorCode: "sync_returned_free" });
         Alert.alert("Purchase issue", "We couldn't confirm the purchase. If you were charged, tap Restore Purchases.");
       }
     } catch (e: any) {
-      Alert.alert("Purchase failed", e?.message || "Please try again.");
+      const errorCode = e?.code != null ? String(e.code) : "unknown_error";
+      setDebug({ productId: wanted, offeringFound, packageCount, errorCode });
+      logEvent(token, "purchase_failed", { tier: planId, errorCode });
+      Alert.alert("Purchase failed", `${e?.message || "Please try again."}\nError code: ${errorCode}`);
     }
     setLoading(null);
   }
 
   async function handleRestore() {
     setLoading("restore");
+    logEvent(token, "restore_tapped", {});
     try {
       const restored = await restorePurchases(token);
       if (restored && restored !== "free") {
+        logEvent(token, "restore_succeeded", { tier: restored });
         Alert.alert("Restored", "Your plan is active again.", [
           { text: "OK", onPress: () => onNavigate("dashboard") }
         ]);
@@ -164,7 +214,10 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
         <TouchableOpacity style={s.backBtn} onPress={onBack||(() => onNavigate("dashboard"))}>
           <Text style={s.backTxt} numberOfLines={1}>{"\u2039"} Back</Text>
         </TouchableOpacity>
-        <Text style={s.navTitle}>Choose Your Plan</Text>
+        {/* DIAGNOSTICS (feat/paywall-events): long-press reveals the same
+            purchase debug readout shown below the toggle row, in the
+            footer, so Nate can open it on his own phone post-attempt. */}
+        <Text style={s.navTitle} onLongPress={() => setDebugVisible(v => !v)}>Choose Your Plan</Text>
         <View style={{width:36}}/>
       </View>
 
@@ -175,6 +228,17 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
         <Text style={s.maxBuyNote}>Paid plans show your Max buy on every item.</Text>
         <Text style={s.headline}>Upgrade ValuIQ</Text>
         <Text style={s.sub}>No contracts. Cancel anytime in Settings {'>'} Apple ID {'>'} Subscriptions.</Text>
+
+        {/* PURCHASE DEBUG READOUT (feat/paywall-events): appears after the
+            first purchase attempt this screen-mount, so a failing sandbox
+            purchase can be diagnosed from a screenshot alone. */}
+        {debug && (
+          <View style={s.debugBox}>
+            <Text style={s.debugTxt}>
+              DEBUG product={debug.productId || "(none)"} offering={debug.offeringFound ? "yes" : "no"} packages={debug.packageCount} error={debug.errorCode || "none"}
+            </Text>
+          </View>
+        )}
 
         {/* Monthly / Annual toggle */}
         <View style={s.toggleRow}>
@@ -275,7 +339,7 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
               {p.cta && !cur && (
                 <TouchableOpacity
                   style={[s.cta, {backgroundColor: p.color, opacity: loading===p.id ? 0.7 : 1}]}
-                  onPress={() => subscribe(priceId, p.id)}
+                  onPress={() => { logEvent(token, "paywall_cta_tap", { tier: p.id, period: p.id === "lifetime" ? "one_time" : billing }); subscribe(priceId, p.id); }}
                   disabled={!!loading}
                   activeOpacity={0.85}
                 >
@@ -327,6 +391,16 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
           <Text style={s.footerTxt}>
             <Text onPress={()=>require("react-native").Linking.openURL("mailto:team@getvaluiq.com")} style={{color:C.green}}>Contact Support</Text>
           </Text>
+          {/* Same readout as s.debugBox above, reachable here via long-press
+              on the nav title - so the footer can be screenshotted on
+              Nate's own phone without having just triggered a failure. */}
+          {debugVisible && (
+            <Text style={s.debugTxt}>
+              {debug
+                ? `DEBUG product=${debug.productId || "(none)"} offering=${debug.offeringFound ? "yes" : "no"} packages=${debug.packageCount} error=${debug.errorCode || "none"}`
+                : "DEBUG: no purchase attempt yet this session."}
+            </Text>
+          )}
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -343,6 +417,8 @@ const s = StyleSheet.create({
   maxBuyNote:      { color:C.green, fontSize:12, fontWeight:"700" as any, marginBottom:10 },
   headline:        { color:C.text1, fontSize:24, fontWeight:"900" as any, letterSpacing:-0.5, marginBottom:6 },
   sub:             { color:C.text3, fontSize:13, lineHeight:18, marginBottom:20 },
+  debugBox:        { backgroundColor:C.surface, borderWidth:1, borderColor:C.border, borderRadius:8, padding:8, marginBottom:14 },
+  debugTxt:        { color:C.text3, fontSize:10, fontFamily:"monospace" as any, lineHeight:14 },
 
   // Toggle,
   toggleWrap:      { marginBottom:20 },
