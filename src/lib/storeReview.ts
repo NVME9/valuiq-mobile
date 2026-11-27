@@ -33,6 +33,11 @@ try {
 export type ReviewTrigger = "verdict" | "sale";
 
 const LAST_ASKED_KEY = "@valuiq_review_last_asked";
+// Set the first time this module ever runs on this install (persisted, so
+// it survives the cold start it was set on) - lets evaluate() tell "this is
+// literally the user's first session" apart from every session after,
+// without adding a whole app-open/session-tracking system for one gate.
+const SEEN_BEFORE_KEY = "@valuiq_review_app_opened_before";
 const MIN_LIFETIME_SCANS = 3;
 const COOLDOWN_DAYS = 60;
 // "Wait 1.5 seconds after the result renders so it doesn't cover the
@@ -68,19 +73,46 @@ export function getReviewDebugState(): ReviewDebugState {
   return _lastDebugState;
 }
 
+// Resolved ONCE, at module load (= once per cold start = once per session,
+// since Metro only re-evaluates module scope on a fresh process, never on
+// backgrounding/foregrounding). Checks-then-marks SEEN_BEFORE_KEY exactly
+// once per session, so every evaluate() call this session - real trigger or
+// read-only debug readout alike - awaits the SAME resolved value instead of
+// re-touching AsyncStorage. That's what keeps evaluateReview() genuinely
+// side-effect-free: it never causes this read+write, it just awaits
+// whatever this promise already settled to. Fails OPEN (false) on a storage
+// error so a broken AsyncStorage can never permanently wedge reviews off.
+const firstSessionPromise: Promise<boolean> = (async () => {
+  try {
+    const seenBefore = await AsyncStorage.getItem(SEEN_BEFORE_KEY);
+    if (seenBefore) return false;
+    await AsyncStorage.setItem(SEEN_BEFORE_KEY, "1");
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
 async function evaluate(token: string, trigger: ReviewTrigger): Promise<ReviewDebugState> {
   let lastAskedAt: string | null = null;
   try { lastAskedAt = await AsyncStorage.getItem(LAST_ASKED_KEY); } catch {}
 
+  // hasAction() (not isAvailableAsync()): the real question is "will
+  // requestReview() actually do anything" - hasAction() also confirms the
+  // store URLs/native capability are wired, not just the platform version.
   let isAvailable: boolean | null = null;
-  try { isAvailable = StoreReview ? await StoreReview.isAvailableAsync() : false; } catch { isAvailable = false; }
+  try { isAvailable = StoreReview ? await StoreReview.hasAction() : false; } catch { isAvailable = false; }
 
   let lifetimeScans: number | null = null;
   try { lifetimeScans = await getScanCount(token); } catch {}
 
+  const firstSession = await firstSessionPromise;
+
   let failingCondition: string | null = null;
   if (!isAvailable) {
-    failingCondition = "StoreReview.isAvailableAsync() is false";
+    failingCondition = "StoreReview.hasAction() is false";
+  } else if (firstSession) {
+    failingCondition = "first session - never prompt on first session";
   } else if (lifetimeScans == null || lifetimeScans < MIN_LIFETIME_SCANS) {
     failingCondition = `lifetime scans ${lifetimeScans ?? "unknown"} < ${MIN_LIFETIME_SCANS}`;
   } else if (lastAskedAt) {

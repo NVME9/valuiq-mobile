@@ -2,7 +2,7 @@
   "expo": {
     "name": "ValuIQ",
     "slug": "valuiq-mobile",
-    "version": "1.2.8",
+    "version": "1.2.9",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -51,7 +51,17 @@
       "expo-local-authentication",
       "expo-web-browser",
       "expo-apple-authentication",
-      "expo-updates"
+      "expo-updates",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "compileSdkVersion": 35,
+            "targetSdkVersion": 35,
+            "ndkVersion": "27.1.12297006"
+          }
+        }
+      ]
     ],
     "scheme": "valuiq",
     "runtimeVersion": {
