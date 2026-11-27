@@ -9,7 +9,7 @@ import { API_BASE } from "../lib/api";
 interface Props {
   token:string; plan:string; scansLeft:number|null;
   setScansLeft:(n:number|null)=>void;
-  onNavigate:(s:string)=>void; onBack?:()=>void; onLogout:()=>void;
+  onNavigate:(s:string, data?:any)=>void; onBack?:()=>void; onLogout:()=>void;
 }
 
 const PLATFORMS = ["eBay","Poshmark","Mercari","Facebook Marketplace","Depop","Etsy","Whatnot","Craigslist"];
@@ -94,7 +94,7 @@ export default function DeathPileScreen({ token, plan, onNavigate, onBack }: Pro
             <Text style={s.lockedBody}>
               Turn your dead inventory into cash. Enter any stuck item and get a complete rescue plan: real reseller sales data, the exact price that will sell, a new AI-written listing, cascade pricing strategy, and bundle opportunities.
             </Text>
-            <TouchableOpacity style={s.upgradeBtn} onPress={()=>onNavigate("upgrade")}>
+            <TouchableOpacity style={s.upgradeBtn} onPress={()=>onNavigate("upgrade", { source: "locked_tool" })}>
               <Text style={s.upgradeBtnTxt}>Unlock with Seller Plan →</Text>
             </TouchableOpacity>
           </View>

@@ -105,7 +105,7 @@ export default function ImportSalesScreen({ token, onNavigate, onBack }: Props) 
 
           {/* Upsell — free tier or no cost data yet */}
           {!result.isPaid && result.upgradeReason && (
-            <TouchableOpacity style={s.upsellCard} activeOpacity={0.88} onPress={() => onNavigate("upgrade")}>
+            <TouchableOpacity style={s.upsellCard} activeOpacity={0.88} onPress={() => onNavigate("upgrade", { source: "locked_tool" })}>
               <Text style={s.upsellTitle}>🔒 Unlock the real analysis</Text>
               <Text style={s.upsellBody}>{result.upgradeReason}</Text>
               <View style={s.upsellBtn}><Text style={s.upsellBtnText}>Upgrade →</Text></View>

@@ -5,7 +5,7 @@ import { C } from "../lib/theme";
 import ScannerMark from "../components/ScannerMark";
 import { API_BASE } from "../lib/api";
 
-interface Props { token:string; plan:string; scansLeft:number|null; setScansLeft:(n:number|null)=>void; onNavigate:(s:string)=>void; onBack?:()=>void; onLogout:()=>void; }
+interface Props { token:string; plan:string; scansLeft:number|null; setScansLeft:(n:number|null)=>void; onNavigate:(s:string, data?:any)=>void; onBack?:()=>void; onLogout:()=>void; }
 
 export default function ProfitTrackerScreen({ token, plan, onNavigate, onBack }: Props) {
   const [data, setData] = useState<any>(null);
@@ -46,7 +46,7 @@ export default function ProfitTrackerScreen({ token, plan, onNavigate, onBack }:
 
         {!isPaid && (
           <View style={s.lockedCard}><Text style={{fontSize:36,marginBottom:10}}>🔒</Text><Text style={s.lockedTitle}>Seller Plan Required</Text>
-            <TouchableOpacity style={[s.greenBtn,{marginTop:12}]} onPress={()=>onNavigate("upgrade")}><Text style={s.greenBtnText}>Upgrade →</Text></TouchableOpacity>
+            <TouchableOpacity style={[s.greenBtn,{marginTop:12}]} onPress={()=>onNavigate("upgrade", { source: "locked_tool" })}><Text style={s.greenBtnText}>Upgrade →</Text></TouchableOpacity>
           </View>
         )}
 

@@ -23,6 +23,7 @@ import { deriveTagConfirmPending, confirmTagRead, editTagRead } from "../lib/tag
 import { shouldPatchSettledVerdict, settleSignature, type BuyPriceSource } from "../lib/scanSettleState";
 import { buildSavedScanView } from "../lib/viewSavedScan";
 import { scheduleSaleCheckIn, requestNotificationPermission } from "../lib/notifications";
+import { PLANS as UPGRADE_PLANS } from "./UpgradeScreen";
 import StagedProgress from "../components/StagedProgress";
 import * as Notifications from "expo-notifications";
 import { matchSpecialtyCategory } from "./SpecialtyScreen";
@@ -620,6 +621,40 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
     if (!isOwner || step !== "result" || result?._error || viewingSavedScan) return;
     evaluateReview(token, "verdict").then(setReviewDebug);
   }, [isOwner, step, result, token, viewingSavedScan]);
+  // AUTO-PRESENT PAYWALL (feat/paywall-visibility, 2026-11-27 audit): the
+  // only FORCED route to UpgradeScreen used to be scan_limit_reached (after
+  // 10 scans/month) - everything else was an optional tap on a nudge/card
+  // most free users never touched, which measured out as near-zero
+  // paywall_view. The first time per calendar day a free user's own result
+  // comes back with the profit ceiling locked (result.locked includes
+  // "maxBuy", scan 6+ on free - see lib/planGating.ts server-side), auto-
+  // open UpgradeScreen once the result has actually sat on screen for 4s -
+  // never mid-scan (step!=="result" bails out), never for a saved History
+  // result being reopened, and never more than once a day
+  // (paywall_auto_shown_<date> in AsyncStorage). Paid/founding plans never
+  // reach this at all (plan!=="free" bails first); isOwner is also checked
+  // explicitly in case an owner account is ever left ungranted.
+  useEffect(() => {
+    if (plan !== "free" || isOwner) return;
+    if (step !== "result" || viewingSavedScan) return;
+    if (!result || result._error) return;
+    const isProfitLocked = Array.isArray(result.locked) && result.locked.includes("maxBuy");
+    if (!isProfitLocked) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    (async () => {
+      const todayKey = `paywall_auto_shown_${new Date().toISOString().slice(0, 10)}`;
+      let alreadyShownToday: string | null = null;
+      try { alreadyShownToday = await AsyncStorage.getItem(todayKey); } catch {}
+      if (cancelled || alreadyShownToday) return;
+      timer = setTimeout(() => {
+        if (cancelled) return;
+        AsyncStorage.setItem(todayKey, "1").catch(() => {});
+        onNavigate("upgrade", { source: "auto_locked_profit" });
+      }, 4000);
+    })();
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  }, [plan, isOwner, step, result, viewingSavedScan]);
   const [barcodeScanned, setBarcodeScanned] = useState(false);
   const cameraRef        = useRef<any>(null);
   // CLIENT TIMING INSTRUMENTATION (2026-09-11): real, measured time spent
@@ -1158,7 +1193,7 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
   async function finishAnalyze(d: any, photosForRefine: string[], isBarcode: boolean, attempt: number) {
     if (attempt !== scanAttemptRef.current) return;
     if (d.error === "scan_limit_reached") {
-      onNavigate("upgrade");
+      onNavigate("upgrade", { source: "scan_limit" });
       return;
     }
     if (!d.success) {
@@ -1612,6 +1647,11 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
     // typed a price).
     const locked: string[] = result.locked || [];
     const maxBuyLocked = locked.includes("maxBuy");
+    // SHARED PRICE COPY (feat/paywall-visibility, item 2): read Seller's
+    // price off UpgradeScreen's own PLANS so this CTA can never drift from
+    // the real price shown on the paywall itself.
+    const sellerPlanInfo = UPGRADE_PLANS.find(p => p.id === "seller");
+    const sellerUnlockCta = sellerPlanInfo ? `Unlock — Seller ${sellerPlanInfo.price}/mo` : "Unlock — Seller";
 
     const sellPriceForProfit = Math.round(adjustedResaleValue || Number(result.sellPrice) || 0);
     // PLANNING PRICE (2026-10-25 SERVER CONTRACT): the server's own,
@@ -2593,8 +2633,23 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
               <View style={s.answerCard}>
                 {maxBuyLocked ? (
                   <>
-                    <Text style={s.answerHeadline}>🔒 Locked</Text>
-                    <Text style={s.answerSub}>Your plan locks the buy/pass verdict for this item.</Text>
+                    {/* LOCKED PROFIT ROW (feat/paywall-visibility, item 2):
+                        never hide this row on free - a blurred placeholder
+                        + a real CTA, same spot the real number renders for
+                        every paid plan, is what makes "your plan is
+                        withholding this" legible instead of just absent. */}
+                    <Text style={s.answerHeadline}>🔒 Profit after fees: $••</Text>
+                    <Text style={s.answerSub}>Your plan locks the real profit number for this item.</Text>
+                    <TouchableOpacity
+                      style={[s.greenBtn, { marginTop: 12 }]}
+                      activeOpacity={0.85}
+                      onPress={() => {
+                        logEvent(token, "lock_tap", { item: "profitAfterFees" });
+                        onNavigate("upgrade", { source: "locked_profit" });
+                      }}
+                    >
+                      <Text style={s.greenBtnText}>{sellerUnlockCta}</Text>
+                    </TouchableOpacity>
                   </>
                 ) : (enteredBp > 0 && finalHeadline != null) ? (
                   <>
@@ -2830,7 +2885,7 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
                   maxBuyLocked={maxBuyLocked}
                   onUpgradePress={() => {
                     logEvent(token, "lock_tap", { item: "maxBuy" });
-                    onNavigate("upgrade", { trigger: "lock_tap" });
+                    onNavigate("upgrade", { source: "locked_card" });
                   }}
                   dataTag={dataTag}
                   dataTagColor={dataTagColor}
@@ -2859,7 +2914,7 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
               {locked.length > 0 && (
                 <TouchableOpacity
                   style={{backgroundColor:"#0a1500",borderRadius:14,padding:16,marginBottom:12,borderWidth:1,borderColor:C.green+"40",alignItems:"center"}}
-                  onPress={()=>onNavigate("upgrade")}
+                  onPress={()=>onNavigate("upgrade", { source: "locked_card" })}
                   activeOpacity={0.85}
                 >
                   <Text style={{fontSize:20,marginBottom:6}}></Text>
@@ -3372,7 +3427,7 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
 
           {/* Upgrade nudge for free users */}
           {plan==="free" && scansLeft !== null && scansLeft <= 3 && (
-            <TouchableOpacity style={s.upgradeNudge} onPress={()=>onNavigate("upgrade")} activeOpacity={0.88}>
+            <TouchableOpacity style={s.upgradeNudge} onPress={()=>onNavigate("upgrade", { source: "scanner_nudge" })} activeOpacity={0.88}>
               <View style={{flex:1}}>
                 <Text style={{color:C.green,fontSize:9,fontWeight:"800",letterSpacing:2,marginBottom:4}}>FREE PLAN</Text>
                 <Text style={{color:C.text1,fontSize:13,fontWeight:"700"}}>{scansLeft} scans left this month</Text>

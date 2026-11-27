@@ -9,7 +9,7 @@ import { API_BASE } from "../lib/api";
 import ShareButton from "../components/ShareButton";
 
 type Status = "unlisted" | "listed" | "sold";
-interface Props { token:string; plan:string; scansLeft:number|null; setScansLeft:(n:number|null)=>void; onNavigate:(s:string)=>void; onBack?:()=>void; onLogout:()=>void; }
+interface Props { token:string; plan:string; scansLeft:number|null; setScansLeft:(n:number|null)=>void; onNavigate:(s:string, data?:any)=>void; onBack?:()=>void; onLogout:()=>void; }
 
 const STATUS_COLOR: Record<Status,string> = { unlisted:C.text4, listed:C.yellow, sold:C.green };
 const STATUS_LABEL: Record<Status,string> = { unlisted:"📦 Unlisted", listed:"🏪 Listed", sold:"✅ Sold" };
@@ -127,7 +127,7 @@ export default function InventoryScreen({ token, plan, onNavigate, onBack }: Pro
       <ScrollView contentContainerStyle={{padding:20,paddingBottom:60}} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={C.green}/>}>
         {!isPaid && (
           <View style={s.lockedCard}><Text style={{fontSize:36,marginBottom:10}}>🔒</Text><Text style={s.lockedTitle}>Seller Plan Required</Text><Text style={s.lockedBody}>Track every item from buy to sold, see your real P&L.</Text>
-            <TouchableOpacity style={[s.saveBtn,{marginTop:12}]} onPress={()=>onNavigate("upgrade")}><Text style={s.saveBtnText}>Upgrade →</Text></TouchableOpacity>
+            <TouchableOpacity style={[s.saveBtn,{marginTop:12}]} onPress={()=>onNavigate("upgrade", { source: "locked_tool" })}><Text style={s.saveBtnText}>Upgrade →</Text></TouchableOpacity>
           </View>
         )}
 

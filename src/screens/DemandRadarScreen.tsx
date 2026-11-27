@@ -10,7 +10,7 @@ import { API_BASE } from "../lib/api";
 interface Props {
   token: string; plan: string; scansLeft: number | null;
   setScansLeft: (n: number | null) => void;
-  onNavigate: (s: string) => void; onBack?: () => void; onLogout: () => void;
+  onNavigate: (s: string, data?: any) => void; onBack?: () => void; onLogout: () => void;
 }
 
 export default function DemandRadarScreen({ token, plan, onNavigate, onBack }: Props) {
@@ -73,7 +73,7 @@ export default function DemandRadarScreen({ token, plan, onNavigate, onBack }: P
           <Text style={s.pwIcon}>🔒</Text>
           <Text style={s.pwTitle}>Pro Plan Required</Text>
           <Text style={s.pwBody}>Upgrade to Pro to see rising demand before prices spike.</Text>
-          <TouchableOpacity style={s.pwBtn} onPress={() => onNavigate("upgrade")}>
+          <TouchableOpacity style={s.pwBtn} onPress={() => onNavigate("upgrade", { source: "locked_tool" })}>
             <Text style={s.pwBtnText}>Upgrade →</Text>
           </TouchableOpacity>
         </View>

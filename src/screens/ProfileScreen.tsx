@@ -85,7 +85,7 @@ function getRank(xp: number) {
   return { ...rank, next, progress };
 }
 
-interface Props { token:string; refreshToken:string; plan:string; scansLeft:number|null; setScansLeft:(n:number|null)=>void; onNavigate:(s:string)=>void; onBack?:()=>void; onLogout:()=>void; previewNewUser?:boolean; onTogglePreviewNewUser?:()=>void; }
+interface Props { token:string; refreshToken:string; plan:string; scansLeft:number|null; setScansLeft:(n:number|null)=>void; onNavigate:(s:string, data?:any)=>void; onBack?:()=>void; onLogout:()=>void; previewNewUser?:boolean; onTogglePreviewNewUser?:()=>void; }
 
 const ps = {
   navRow:        { flexDirection:"row" as any, alignItems:"center" as any, padding:16, borderBottomWidth:1, borderBottomColor:C.border, gap:12 },
@@ -688,7 +688,7 @@ export default function ProfileScreen({ token, refreshToken, plan, onLogout, onN
                 hidden for the actual top tier - a Seller must still see a
                 path to Pro, a Pro must still see a path to Lifetime. */}
             {!["lifetime","titan","vip"].includes(plan) && (
-              <TouchableOpacity style={s.upgradeCard} onPress={()=>onNavigate("upgrade")} activeOpacity={0.85}>
+              <TouchableOpacity style={s.upgradeCard} onPress={()=>onNavigate("upgrade", { source: "profile" })} activeOpacity={0.85}>
                 <Text style={{fontSize:22}}>🚀</Text>
                 <View style={{flex:1,paddingHorizontal:12}}>
                   <Text style={s.upgradeCardTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
@@ -776,7 +776,7 @@ export default function ProfileScreen({ token, refreshToken, plan, onLogout, onN
 
             <TouchableOpacity
           style={s.upgradeFullBtn}
-          onPress={()=>onNavigate("upgrade")}
+          onPress={()=>onNavigate("upgrade", { source: "profile" })}
           activeOpacity={0.85}
         >
           <Text style={s.upgradeFullBtnText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>{plan==="free" ? "View all plans & upgrade" : "Manage plan & restore purchases"}</Text>

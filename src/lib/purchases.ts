@@ -88,12 +88,17 @@ export function __resetPurchasesStateForTests(): void {
 }
 
 // Fetch the current offering (the set of packages to show on the paywall).
-export async function getOfferings(): Promise<PurchasesOffering | null> {
+// Returns the real failure reason alongside a null offering (feat/paywall-
+// visibility, item 5) - UpgradeScreen's on-screen debug readout needs the
+// actual condition ("no current offering configured" vs a thrown RC error),
+// not just a bare null that looks identical either way.
+export async function getOfferings(): Promise<{ offering: PurchasesOffering | null; error: string | null }> {
   try {
     const offerings = await Purchases.getOfferings();
-    return offerings.current ?? null;
-  } catch {
-    return null;
+    const offering = offerings.current ?? null;
+    return { offering, error: offering ? null : "no current offering configured" };
+  } catch (e: any) {
+    return { offering: null, error: e?.message ? String(e.message) : "unknown RevenueCat error" };
   }
 }
 

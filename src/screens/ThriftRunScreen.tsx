@@ -70,7 +70,7 @@ function applyPaidPrice(item: RunItem, paidPrice: number): RunItem {
   return { ...item, buyPrice: paidPrice, profit: netProfit, roi };
 }
 
-interface Props { token:string; plan:string; scansLeft:number|null; setScansLeft:(n:number|null)=>void; onNavigate:(s:string)=>void; onBack?:()=>void; onLogout:()=>void; }
+interface Props { token:string; plan:string; scansLeft:number|null; setScansLeft:(n:number|null)=>void; onNavigate:(s:string, data?:any)=>void; onBack?:()=>void; onLogout:()=>void; }
 
 export default function ThriftRunScreen({ token, plan, scansLeft, setScansLeft, onNavigate, onBack }: Props) {
   const [permission, requestPermission] = useCameraPermissions();
@@ -195,7 +195,7 @@ export default function ThriftRunScreen({ token, plan, scansLeft, setScansLeft, 
         Alert.alert(
           "Scan limit reached",
           "You've reached your scan limit for this month",
-          [{ text: "Upgrade", onPress: () => onNavigate("upgrade") }]
+          [{ text: "Upgrade", onPress: () => onNavigate("upgrade", { source: "thrift_run" }) }]
         );
         return;
       }
@@ -270,7 +270,7 @@ export default function ThriftRunScreen({ token, plan, scansLeft, setScansLeft, 
             (plan === "free" ? "Free plan" : "Seller plan") + " allows " + limit + " Thrift Runs per month",
             [
               { text: "Cancel", style: "cancel" },
-              { text: "Upgrade →", onPress: () => onNavigate("upgrade") }
+              { text: "Upgrade →", onPress: () => onNavigate("upgrade", { source: "thrift_run" }) }
             ]
           );
           return;
@@ -333,7 +333,7 @@ export default function ThriftRunScreen({ token, plan, scansLeft, setScansLeft, 
             <Text style={s.lockedIcon}>🔒</Text>
             <Text style={s.lockedTitle}>Seller Plan Required</Text>
             <Text style={s.lockedBody}>Unlimited rapid scanning requires a paid plan.</Text>
-            <TouchableOpacity style={[s.greenBtn,{marginTop:12}]} onPress={()=>onNavigate("upgrade")}>
+            <TouchableOpacity style={[s.greenBtn,{marginTop:12}]} onPress={()=>onNavigate("upgrade", { source: "thrift_run" })}>
               <Text style={s.greenBtnText}>Upgrade Now →</Text>
             </TouchableOpacity>
           </View>

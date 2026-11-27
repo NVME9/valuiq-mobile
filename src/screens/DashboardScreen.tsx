@@ -9,10 +9,15 @@ import { C } from "../lib/theme";
 import HeaderLogo from "../components/HeaderLogo";
 import UserAvatar from "../components/UserAvatar";
 import SaleCapturePrompt from "../components/SaleCapturePrompt";
-import { API_BASE, hasProAccess, getCommunityFlips, peekCommunityFlips, CommunityFlip, getWinsSummary, peekProfileData, peekAvatar, getScanHistory, peekScanHistory } from "../lib/api";
+import { API_BASE, hasProAccess, getCommunityFlips, peekCommunityFlips, CommunityFlip, getWinsSummary, peekProfileData, peekAvatar, getScanHistory, peekScanHistory, emailFromToken } from "../lib/api";
 import { formatTickerItem, formatTickerProfit } from "../lib/flipFormat";
 
 const { width } = Dimensions.get("window");
+
+// Mirrors ScannerScreen.tsx/ProfileScreen.tsx's OWNER_EMAILS - gates the
+// upgrade nudge below (feat/paywall-visibility item 4: owner must never see
+// an upsell, regardless of what `plan` happens to read as).
+const OWNER_EMAILS = ["natev9@comcast.net", "nvisionsinc@gmail.com", "nathanrussell9@outlook.com"];
 
 interface Props {
   token: string; plan: string;
@@ -26,7 +31,7 @@ interface Props {
   planLoaded?: boolean;
   scansLeft: number | null;
   setScansLeft: (n: number | null) => void;
-  onNavigate: (s: string) => void; onBack?: () => void; onLogout: () => void;
+  onNavigate: (s: string, data?: any) => void; onBack?: () => void; onLogout: () => void;
 }
 
 // GATING CONSOLIDATION (2026-09-24): dropped a dead branch (the
@@ -37,8 +42,16 @@ interface Props {
 // the backend granted them. Now matches deal-ai-pro's canonical
 // lib/planGate.ts PLAN_LEVEL exactly (titan/vip collapsed into lifetime's
 // level, not a separate higher one - same access, no bug).
+//
+// FOUNDING ADDED (feat/paywall-visibility, 2026-11-27 audit bug): "founding"
+// fell through every branch to the `return 0` default - the SAME level as
+// a genuinely free account - so a founding account saw "FREE PLAN" on this
+// nudge and every tool in the grid below it treated as locked. deal-ai-pro
+// grants founding status as plan+source="founding" together (app/api/admin/
+// route.ts) specifically so it reads as non-"free" everywhere server-side;
+// this client-side map needs the same entry to agree.
 function planLevel(p: string) {
-  if (p === "lifetime" || p === "titan" || p === "vip") return 3;
+  if (p === "lifetime" || p === "titan" || p === "vip" || p === "founding") return 3;
   if (p === "pro" || p === "tester") return 2;
   if (p === "seller" || p === "hustler") return 1;
   return 0;
@@ -160,6 +173,7 @@ export default function DashboardScreen({ token, plan, planLoaded = true, scansL
   const liveFade                  = useRef(new Animated.Value(1)).current;
 
   const level  = planLevel(plan);
+  const isOwner = OWNER_EMAILS.includes(emailFromToken(token).toLowerCase());
   const isFree = level === 0;
   const isPro  = level >= 2;
 
@@ -348,9 +362,14 @@ export default function DashboardScreen({ token, plan, planLoaded = true, scansL
         {/* UPGRADE NUDGE - generalized beyond free-only now that "Upgrade"
             is no longer a bottom tab: a Seller still needs a path to Pro,
             a Pro still needs a path to Lifetime. Only the actual top tier
-            (level 4: lifetime/titan/vip) sees no upsell here. */}
-        {level < 4 && (
-          <TouchableOpacity style={s.upgradeNudge} onPress={() => onNavigate("upgrade")} activeOpacity={0.88}>
+            (level 3: lifetime/titan/vip/founding) sees no upsell here.
+            FIXED (feat/paywall-visibility item 4, 2026-11-27): this used to
+            read `level < 4`, but planLevel() never returns higher than 3 -
+            the guard was always true, so lifetime/founding accounts were
+            shown a "Go Lifetime" upsell for a plan they already own. isOwner
+            is excluded too, independent of whatever `plan` reads as. */}
+        {level < 3 && !isOwner && (
+          <TouchableOpacity style={s.upgradeNudge} onPress={() => onNavigate("upgrade", { source: "dashboard_nudge" })} activeOpacity={0.88}>
             <View style={{flex:1}}>
               <Text style={s.nudgeEye} numberOfLines={1}>
                 {level === 0 ? "FREE PLAN" : level === 1 ? "SELLER PLAN" : "PRO PLAN"}
@@ -391,7 +410,7 @@ export default function DashboardScreen({ token, plan, planLoaded = true, scansL
         <TouchableOpacity
           style={s.titanBanner}
           activeOpacity={0.9}
-          onPress={() => onNavigate(hasProAccess(plan) ? "titan" : "upgrade")}
+          onPress={() => hasProAccess(plan) ? onNavigate("titan") : onNavigate("upgrade", { source: "locked_tool" })}
         >
           <View style={{flex:1}}>
             <Text style={s.titanBannerLabel}>{hasProAccess(plan) ? "BUSINESS TOOLS" : "UNLOCK WITH PRO"}</Text>
@@ -417,7 +436,7 @@ export default function DashboardScreen({ token, plan, planLoaded = true, scansL
               </TouchableOpacity>
             ))}
             {lockedTools.length > 0 && (
-              <TouchableOpacity style={[s.toolCard, s.lockedCard]} onPress={() => onNavigate("upgrade")} activeOpacity={0.82}>
+              <TouchableOpacity style={[s.toolCard, s.lockedCard]} onPress={() => onNavigate("upgrade", { source: "locked_tool" })} activeOpacity={0.82}>
                 <View style={[s.toolIconBox, {backgroundColor:C.border}]}>
                   <Text style={{fontSize:22}}>🔒</Text>
                 </View>
@@ -457,7 +476,7 @@ export default function DashboardScreen({ token, plan, planLoaded = true, scansL
             )}
           </>
         ) : (
-          <TouchableOpacity style={s.aiTeaser} onPress={() => onNavigate("upgrade")} activeOpacity={0.88}>
+          <TouchableOpacity style={s.aiTeaser} onPress={() => onNavigate("upgrade", { source: "locked_tool" })} activeOpacity={0.88}>
             <View style={{flex:1}}>
               <Text style={s.aiTeaserEye}>PRO & LIFETIME EXCLUSIVE</Text>
               <Text style={s.aiTeaserTitle}>⚡ The Unfair Advantage</Text>

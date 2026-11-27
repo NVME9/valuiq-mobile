@@ -4,7 +4,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { C } from "../lib/theme";
 import { API_BASE } from "../lib/api";
 
-interface Props { token:string; plan:string; scansLeft:number|null; setScansLeft:(n:number|null)=>void; onNavigate:(s:string)=>void; onBack?:()=>void; onLogout:()=>void; }
+interface Props { token:string; plan:string; scansLeft:number|null; setScansLeft:(n:number|null)=>void; onNavigate:(s:string, data?:any)=>void; onBack?:()=>void; onLogout:()=>void; }
 
 const GRADE_CLR: Record<string,string> = { A:C.green, B:C.green, C:C.yellow, D:C.orange, F:C.red };
 const TYPE_CFG: Record<string,{color:string;icon:string}> = {
@@ -53,7 +53,7 @@ export default function AICoachScreen({ token, plan, onNavigate, onBack }: Props
             <Text style={{fontSize:48,marginBottom:16}}>🎯</Text>
             <Text style={s.lockedTitle}>Your Personal AI Coach</Text>
             <Text style={s.lockedBody}>Analyzes your scan patterns — what you overpay for, your best categories, projected monthly profit, and exactly what to do differently.</Text>
-            <TouchableOpacity style={s.upgradeBtn} onPress={()=>onNavigate("upgrade")}>
+            <TouchableOpacity style={s.upgradeBtn} onPress={()=>onNavigate("upgrade", { source: "locked_tool" })}>
               <Text style={s.upgradeTxt}>Unlock with Pro Plan →</Text>
             </TouchableOpacity>
           </View>

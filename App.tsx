@@ -955,7 +955,13 @@ export default function App() {
     "deathpile":    <DeathPileScreen {...props} />,
     "community":    <CommunityScreen {...props} />,
     "profile":      <ProfileScreen {...props} />,
-    "upgrade":      <UpgradeScreen token={token} plan={plan} userId={session?.user?.id} onNavigate={navigate} onBack={goBack} />,
+    // SOURCE WIRING (feat/paywall-visibility, item 1): navData carries
+    // whatever the calling screen's onNavigate("upgrade", {source}) passed
+    // (navigate()'s own `data` param, above) - UpgradeScreen's paywall_view
+    // event needs this to actually know where the viewer came from, which
+    // it never got before (this render used to pass no trigger/source prop
+    // at all, so every view logged "unknown").
+    "upgrade":      <UpgradeScreen token={token} plan={plan} userId={session?.user?.id} onNavigate={navigate} onBack={goBack} source={navData?.source} />,
     "relist":       <RelisterScreen {...props} />,
     "hot-now":      <HotNowScreen {...props} />,
       "demand-radar": <DemandRadarScreen {...props} />,

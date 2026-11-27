@@ -8,17 +8,21 @@ import { configurePurchases, isIdentified, getAppUserIdShort, getOfferings, purc
 
 interface Props {
   token: string; plan: string; userId?: string;
-  onNavigate: (s: string) => void; onBack?: () => void;
-  // MEASUREMENT (2026-10-21) - what sent the viewer here ("lock_tap",
-  // "scans_exhausted", ...). Optional: this screen is reachable from many
-  // call sites across the app, most of which don't pass navData through
-  // to a screen prop today - wiring every one of those through the root
-  // navigator is a separate, larger change than this feature touches.
-  // Falls back to "unknown" rather than silently not logging at all.
-  trigger?: string;
+  onNavigate: (s: string, data?: any) => void; onBack?: () => void;
+  // MEASUREMENT (2026-10-21, renamed `trigger`->`source` feat/paywall-
+  // visibility): where the viewer was sent from ("scan_limit", "locked_card",
+  // "locked_profit", "auto_locked_profit", "dashboard_nudge", "locked_tool",
+  // "profile", "thrift_run", ...). Wired through App.tsx's navData now (see
+  // that file's SCREENS["upgrade"]) - every onNavigate("upgrade", ...) call
+  // site across the app passes one. Falls back to "unknown" rather than
+  // silently not logging at all.
+  source?: string;
 }
 
-const PLANS = [
+// Exported so other screens that show their own "locked" paywall CTA
+// (ScannerScreen's locked-profit row) can read the real price copy off this
+// one source instead of hardcoding a second copy that can drift from it.
+export const PLANS = [
   {
     id:"free", tierLabel:"FREE", label:"Free", price:"$0", sub:"Forever free", color:C.text3,
     headline:"See what you've been missing",
@@ -97,7 +101,7 @@ interface PurchaseDebug {
   rcUserId?: string | null;
 }
 
-export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack, trigger }: Props) {
+export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack, source }: Props) {
   const [billing, setBilling] = useState<"monthly"|"annual">("monthly");
   const [openFaq, setOpenFaq] = useState<number|null>(null);
   const [loading, setLoading] = useState<string|null>(null);
@@ -118,15 +122,16 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
   // itself failed.
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
-  // MEASUREMENT (2026-10-21) - once per mount, not per render. Fires once
-  // per purchasable tier actually shown (feat/paywall-events) so "which
-  // tier/price was on screen" is visible per-event, not just "paywall
-  // opened" - matches deal-ai-pro's app/api/events/route.ts {tier, price}
-  // shape for this event.
+  // MEASUREMENT (2026-10-21, FIXED feat/paywall-visibility 2026-11-27) -
+  // once per mount, ONE row, not one per purchasable tier. This used to
+  // forEach over every tier with a `cta` (seller/pro/lifetime = 3 calls),
+  // which meant "3 paywall_view rows in 30 days" in app_events could be a
+  // SINGLE real screen open, not three - see the paywall-visibility audit.
+  // `tiers` carries the same "which tiers were on screen" info as a single
+  // array prop instead, so no measurement signal is lost.
   useEffect(() => {
-    PLANS.filter(p => p.cta).forEach(p => {
-      logEvent(token, "paywall_view", { trigger: trigger || "unknown", tier: p.id, price: p.price });
-    });
+    const tiers = PLANS.filter(p => p.cta).map(p => p.id);
+    logEvent(token, "paywall_view", { tiers, source: source || "unknown" });
   }, []);
 
   const isPaid = plan !== "free";
@@ -169,15 +174,26 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
     let offeringFound = false;
     let packageCount = 0;
     try {
-      const offering = await getOfferings();
-      offeringFound = !!offering;
-      packageCount = offering?.availablePackages?.length ?? 0;
-      if (!offering) {
-        setDebug({ productId: wanted, offeringFound: false, packageCount: 0, errorCode: "no_offering" });
+      // RETRY ONCE (feat/paywall-visibility, item 5): RC is sometimes still
+      // warming up the instant a tap lands right after the screen mounted -
+      // one immediate retry before giving up turns a chunk of those into a
+      // real offering instead of an on-screen "still loading" dead end.
+      let offeringResult = await getOfferings();
+      if (!offeringResult.offering) offeringResult = await getOfferings();
+      offeringFound = !!offeringResult.offering;
+      packageCount = offeringResult.offering?.availablePackages?.length ?? 0;
+      if (!offeringResult.offering) {
+        // ON-SCREEN READOUT, NOT JUST THE ALERT (item 5) - Nate debugs from
+        // screenshots, not console logs; the Alert disappears the moment
+        // it's dismissed, this errorCode stays in s.debugBox/the footer
+        // readout below until the next attempt.
+        const reason = offeringResult.error || "no current offering configured";
+        setDebug({ productId: wanted, offeringFound: false, packageCount: 0, errorCode: `RevenueCat offerings: null — ${reason}` });
         logEvent(token, "purchase_failed", { tier: planId, errorCode: "no_offering" });
         Alert.alert("Plans still loading", `Product requested: ${wanted}\nOffering found: no\nTry again in a moment.`);
         setLoading(null); return;
       }
+      const offering = offeringResult.offering;
       const pkg = offering.availablePackages.find(
         (pk: any) => pk.product?.identifier === wanted
       ) || offering.availablePackages.find(
