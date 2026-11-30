@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from "react";
 import {
   View, Text, TouchableOpacity, StyleSheet, ActivityIndicator,
   ScrollView, Linking, StatusBar, TextInput,
-  Image, Dimensions, Animated, Alert } from "react-native";
+  Image, Dimensions, Animated, Alert, Platform } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { CameraView, useCameraPermissions, BarcodeScanningResult } from "expo-camera";
 import * as ImagePicker from "expo-image-picker";
@@ -13,7 +13,7 @@ import { C } from "../lib/theme";
 import Wordmark from "../components/Wordmark";
 import HeaderLogo from "../components/HeaderLogo";
 import { numericFieldProps } from "../components/KeyboardDoneBar";
-import { API_BASE, scanImage, shareWin, refineScan, emailFromToken, lookupUpcFast, scanBarcodeFast, updateScan, rerunScan, invalidateScanHistoryCache, logEvent, logClientError, reportClientError, peekProfileData, ScanRequestError } from "../lib/api";
+import { API_BASE, scanImage, shareWin, refineScan, emailFromToken, lookupUpcFast, scanBarcodeFast, runSampleScan, updateScan, rerunScan, invalidateScanHistoryCache, logEvent, logClientError, reportClientError, peekProfileData, ScanRequestError } from "../lib/api";
 import { appendFailureLog, readFailureLog } from "../lib/failureLog";
 import { setLastScanResult } from "../lib/lastScanResult";
 import { recordScanTiming, readScanTimingLog, SLOW_SCAN_THRESHOLD_MS, type ScanTimingEntry } from "../lib/scanTimingLog";
@@ -1162,6 +1162,29 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
       }
       const info = await recordScanFailure(e);
       reportScanTiming(photosForRefine.length);
+      setResult({ _error: e?.message || "Analysis failed", _errorInfo: info });
+      setStep("result");
+    }
+  }
+  // TRY A SAMPLE (first-scan onboarding, 2026-11-30): first-run-only button,
+  // shown before any photo is taken (see the camera return below) - one tap
+  // runs the exact same result screen a real scan would, off a fixed item
+  // already verified server-side to hit the item_moat tier (see
+  // runSampleScan's own header in lib/api.ts). No camera/photo involved, so
+  // this skips straight to the loading step the same way a barcode scan
+  // does, and shares analyze()'s own attempt-guard (scanAttemptRef) so a
+  // user who backs out and takes a real photo mid-request can never have
+  // this stale response land on top of it.
+  async function runSample() {
+    if (firstScanNudge) onDismissFirstScanNudge && onDismissFirstScanNudge();
+    setStep("loading");
+    const myAttempt = ++scanAttemptRef.current;
+    try {
+      const d = await runSampleScan(token);
+      await finishAnalyze(d, [], false, myAttempt);
+    } catch (e: any) {
+      if (myAttempt !== scanAttemptRef.current) return;
+      const info = await recordScanFailure(e);
       setResult({ _error: e?.message || "Analysis failed", _errorInfo: info });
       setStep("result");
     }
@@ -2526,7 +2549,7 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
           </TouchableOpacity>
           <HeaderLogo textStyle={s.logoText}/>
           <TouchableOpacity onPress={reset} style={[s.navBtn,{marginLeft:"auto" as any}]}>
-            <Text style={s.navBtnText}>New Scan</Text>
+            <Text style={s.navBtnText}>{result.isSample ? "Try one of yours" : "New Scan"}</Text>
           </TouchableOpacity>
         </View>
 
@@ -2534,6 +2557,33 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
             ScrollView (s.shareCtaBar) - without it, the last card in the
             scroll sits partly behind that bar instead of above it. */}
         <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{padding:16,paddingBottom:hasVerdictOrNumber?130:60}} showsVerticalScrollIndicator={false}>
+          {/* SAMPLE RESULT BANNER (first-scan onboarding, 2026-11-30) - this
+              is a real result (item_moat tier, real sold-price data), just
+              for a fixed demo item instead of whatever the user pointed the
+              camera at. Says so plainly, then hands straight back to the
+              camera - never left standing in for the user's own first real
+              scan. */}
+          {result.isSample && (
+            <View style={s.sampleBanner}>
+              <Text style={s.sampleBannerTxt}>This is a sample result — real sold-price data for a Coach purse, not your item.</Text>
+              <TouchableOpacity style={s.sampleBannerBtn} onPress={reset} activeOpacity={0.85}>
+                <Text style={s.sampleBannerBtnTxt}>Now try one of yours →</Text>
+              </TouchableOpacity>
+              {/* ON-SCREEN DEBUG READOUT (owner-only, same OWNER_EMAILS gate
+                  as every other diagnostic on this screen - see isOwner's own
+                  definition above) - the sample path has no camera/upload
+                  stage to time, so the only thing worth surfacing is which
+                  tier actually resolved it (must be item_moat - see
+                  runSampleScan's header in lib/api.ts for why) and the
+                  request id, in case a future data change ever makes the
+                  fixed sample item stop qualifying. */}
+              {isOwner && (
+                <Text style={s.sampleBannerDebug}>
+                  isSample · tier={result.priceBasisTier ?? result.debug?.tierUsed ?? "?"} · id={result.id ?? "null"} · saved={String(!!result.saved)} · req={result.requestId ?? "?"}
+                </Text>
+              )}
+            </View>
+          )}
 
           {/* ALWAYS-ANSWER PROOF SCREEN (2026-11-10): there is no "not
               enough data / can't price" dead end any more - a thin/no-data
@@ -3648,14 +3698,25 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
                 copy first, per the sweep principle - not a smaller floor. */}
             {firstScanNudge ? (
               <View style={s.camHintCoachWrap}>
-                <Text style={s.camHintCoachTxt} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
-                  Snap 1–5 photos — more angles help.
+                <Text style={s.camHintCoachTxt} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.7}>
+                  Point it at anything near you — see what it actually sold for.
                 </Text>
               </View>
             ) : (
               <Text style={s.camHint} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
                 Snap 1–5 photos — more angles help.
               </Text>
+            )}
+            {/* TRY A SAMPLE (first-scan onboarding) - first-run only, and
+                only before any photo is taken (once photos exist, the
+                camera's own flow - Next/Analyze - is already in motion,
+                and a sample result replacing it mid-capture would just be
+                confusing). onNavigate untouched - this stays inside the
+                scanner, exactly like a real scan. */}
+            {firstScanNudge && photos.length === 0 && (
+              <TouchableOpacity style={s.trySampleBtn} onPress={runSample} activeOpacity={0.85}>
+                <Text style={s.trySampleBtnText}>Try a sample scan</Text>
+              </TouchableOpacity>
             )}
           </View>
 
@@ -3756,6 +3817,13 @@ const s = StyleSheet.create({
   // string, so it can never compete with the plain version above.
   camHintCoachWrap: { marginTop: 14, marginHorizontal: 30, paddingVertical: 10, paddingHorizontal: 14, backgroundColor: "rgba(168,230,61,0.14)", borderWidth: 1, borderColor: "rgba(168,230,61,0.4)", borderRadius: 14 },
   camHintCoachTxt:  { color: C.green, fontSize: 13.5, fontWeight: "700", textAlign: "center" },
+  trySampleBtn: { marginTop: 14, borderWidth: 1, borderColor: "rgba(255,255,255,0.4)", borderRadius: 100, paddingHorizontal: 18, paddingVertical: 9, backgroundColor: "rgba(0,0,0,0.35)" },
+  trySampleBtnText: { color: "#fff", fontSize: 13.5, fontWeight: "700" },
+  sampleBanner: { backgroundColor: C.greenBg, borderWidth: 1.5, borderColor: C.greenBorder, borderRadius: 14, padding: 14, marginBottom: 14, alignItems: "center" },
+  sampleBannerTxt: { color: C.text1, fontSize: 13.5, lineHeight: 19, textAlign: "center", fontWeight: "600" },
+  sampleBannerBtn: { marginTop: 12, backgroundColor: C.green, borderRadius: 100, paddingHorizontal: 20, paddingVertical: 10 },
+  sampleBannerBtnTxt: { color: C.greenDark, fontSize: 14, fontWeight: "900" },
+  sampleBannerDebug: { color: C.text4, fontSize: 10, fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", marginTop: 10, textAlign: "center" },
   camThumbRow:        { maxHeight: 60, marginBottom: 6 },
   camThumbRowContent: { paddingHorizontal: 20, gap: 8, alignItems: "center" },
   camThumb:           { width: 46, height: 46, borderRadius: 8, borderWidth: 1, borderColor: "rgba(255,255,255,0.3)" },

@@ -577,6 +577,31 @@ export async function scanBarcodeFast(token: string, upc: string, product: { ite
     },
   });
 }
+// SAMPLE SCAN (first-scan onboarding, 2026-11-30): "Try a Sample" on the
+// first-run scanner - one tap through the real confirmedIdentification
+// pricing path (no photo, no camera permission needed) for a fixed item
+// VERIFIED server-side to clear the item_moat tier (deal-ai-pro's
+// lib/profitOracle.ts queryOracleMoat: 63 condition-matched agreeing sold
+// records for "Coach purse"/Handbags as of 2026-11-30 - confirmedByMoat:true,
+// not a live eBay exact-item or segment fallback). buyPrice is a plausible
+// thrift-store price for this item (the real sold range is ~$11-$95), not
+// zero - a $0 buy price would make "profit after fees" read as the full
+// sale price, which misrepresents what a real flip looks like. Server-side
+// isSample:true (app/api/lens/route.ts) means this never decrements the
+// scan cap, never writes a `scans` row, and is excluded from every metric
+// that already filters is_test.
+export async function runSampleScan(token: string): Promise<any> {
+  return postScanRequest(`${API_BASE}/api/lens`, {
+    userToken: token,
+    isSample: true,
+    confirmedIdentification: true,
+    buyPrice: 10,
+    confirmedItem: {
+      itemName: "Coach purse", brand: "Coach", category: "Handbags",
+      itemType: "purse", condition: "Good", conditionAssessment: "used-good",
+    },
+  });
+}
 // SCAN TIMEOUT FIX (2026-11-14): ThriftRunScreen.tsx used to fire its own
 // bare fetch() straight at /api/lens - no AbortController, no timeout at
 // all (would hang indefinitely on a dropped connection), and no structured
