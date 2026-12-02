@@ -30,16 +30,31 @@ export interface StudioPrefs {
 
 const STORAGE_KEY = "@valuiq_share_studio_prefs";
 
-function defaultHandle(displayName?: string | null): string {
+// INVITE LINK DEFAULT (2026-12-02, invite-friends growth loop): a device
+// that has never touched the handle control gets the user's own invite
+// link as the footer text, shown by default (not just seeded off) - this
+// is the one piece of the approved share-card design that's allowed to
+// start "on" with no tap, since it's how the sold-data-backed card itself
+// carries the referral loop (see deal-ai-pro/lib/referrals.ts). A
+// displayName-derived "@handle" has no such urgency and stays off by
+// default, same as before. Falls back to the old @handle behavior when no
+// invite link is available yet (e.g. the fetch hasn't resolved).
+function defaultHandle(displayName?: string | null, inviteLink?: string | null): string {
+  if (inviteLink) return inviteLink;
   if (!displayName) return "";
   const slug = displayName.trim().replace(/\s+/g, "").replace(/[^A-Za-z0-9_]/g, "");
   return slug ? `@${slug}` : "";
 }
+function defaultHandleEnabled(inviteLink?: string | null): boolean {
+  return !!inviteLink;
+}
 
-// `fallbackDisplayName` only seeds the handle TEXT the first time this
-// device opens the Studio (no saved prefs yet) - it never turns the toggle
-// on by itself. Once anything is saved, that saved value always wins.
-export async function loadStudioPrefs(fallbackDisplayName?: string | null): Promise<StudioPrefs> {
+// `fallbackDisplayName`/`fallbackInviteLink` only seed the handle TEXT (and,
+// for the invite link only, the toggle itself) the first time this device
+// opens the Studio with no relevant saved preference yet - once the user
+// has ever explicitly saved a handleEnabled value, THEIRS always wins,
+// invite link or not.
+export async function loadStudioPrefs(fallbackDisplayName?: string | null, fallbackInviteLink?: string | null): Promise<StudioPrefs> {
   try {
     const raw = await AsyncStorage.getItem(STORAGE_KEY);
     if (raw) {
@@ -51,8 +66,8 @@ export async function loadStudioPrefs(fallbackDisplayName?: string | null): Prom
       // honored, not treated as "missing."
       const hasHook = !!parsed && Object.prototype.hasOwnProperty.call(parsed, "hook");
       return {
-        handleEnabled: typeof parsed?.handleEnabled === "boolean" ? parsed.handleEnabled : false,
-        handle: typeof parsed?.handle === "string" ? parsed.handle : defaultHandle(fallbackDisplayName),
+        handleEnabled: typeof parsed?.handleEnabled === "boolean" ? parsed.handleEnabled : defaultHandleEnabled(fallbackInviteLink),
+        handle: typeof parsed?.handle === "string" ? parsed.handle : defaultHandle(fallbackDisplayName, fallbackInviteLink),
         hook: hasHook ? (typeof parsed.hook === "string" ? parsed.hook : null) : DEFAULT_HOOK,
         photoMode: parsed?.photoMode === "fill" ? "fill" : DEFAULT_PHOTO_MODE,
         // `parsed.accent` is intentionally never read, even when a legacy
@@ -60,7 +75,12 @@ export async function loadStudioPrefs(fallbackDisplayName?: string | null): Prom
       };
     }
   } catch {}
-  return { handleEnabled: false, handle: defaultHandle(fallbackDisplayName), hook: DEFAULT_HOOK, photoMode: DEFAULT_PHOTO_MODE };
+  return {
+    handleEnabled: defaultHandleEnabled(fallbackInviteLink),
+    handle: defaultHandle(fallbackDisplayName, fallbackInviteLink),
+    hook: DEFAULT_HOOK,
+    photoMode: DEFAULT_PHOTO_MODE,
+  };
 }
 
 export async function saveStudioPrefs(prefs: StudioPrefs): Promise<void> {

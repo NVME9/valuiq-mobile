@@ -42,6 +42,7 @@ import { deriveCheckItemCard } from "../lib/checkItemCard";
 import { evaluateReview, requestReviewIfEligible, REVIEW_PROMPT_DELAY_MS, ReviewDebugState } from "../lib/storeReview";
 import ShareStudio, { ShareStudioWinData } from "../components/ShareStudio";
 import { resolveScanShareVerdict } from "../lib/shareCardPayload";
+import { getInviteInfo, InviteInfo } from "../lib/inviteApi";
 
 const { width } = Dimensions.get("window");
 const FRAME = width * 0.72;
@@ -186,6 +187,11 @@ let cameraPermissionKnownGranted = false;
 // didn't qualify, eBay units/listings/ms, basis price - see lib/
 // priceBasis.ts, deal-ai-pro).
 const OWNER_EMAILS = ["natev9@comcast.net", "nvisionsinc@gmail.com", "nathanrussell9@outlook.com"];
+// Mirrors deal-ai-pro's lib/referrals.ts REFERRAL_REWARD_SCANS - can't
+// literally share a constant across the two repos, so this is display-only
+// copy for the nudge below; the server is the sole source of truth for
+// what actually gets credited.
+const REFERRAL_REWARD_SCANS = 5;
 
 export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, onNavigate, onLogout, firstScanNudge, onDismissFirstScanNudge, navData }: Props) {
   const isOwner = OWNER_EMAILS.includes(emailFromToken(token).toLowerCase());
@@ -708,6 +714,18 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
   // available on every scan, not just a BUY - see the sticky "Share this
   // find" bar's own comment below for why.
   const [studioOpen, setStudioOpen] = useState(false);
+  // INVITE-FRIENDS GROWTH LOOP (2026-12-02): fetched once per mount (not
+  // per scan - the code never changes for a signed-in user, see
+  // getOrCreateInviteInfo), used by the "Share this find - you both get
+  // bonus scans" nudge below the Share CTA bar and threaded into
+  // ShareStudio so the branded card/caption carry it too. Never fetched for
+  // the owner account - lib/referrals.ts excludes it from rewards
+  // server-side, so showing the pitch to it would be misleading.
+  const [inviteInfo, setInviteInfo] = useState<InviteInfo | null>(null);
+  useEffect(() => {
+    if (!token || isOwner) return;
+    getInviteInfo(token).then(setInviteInfo);
+  }, [token, isOwner]);
 
   function reset() {
     setStep("camera");
@@ -2528,6 +2546,7 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
           displayName={studioDisplayName}
           isOwner={isOwner}
           winData={loggedWin || studioWinData}
+          inviteLink={inviteInfo?.link ?? null}
           entryPoint="ScannerScreen"
           onLeaderboard={() => { setStudioOpen(false); onNavigate("community", { tab: "leaderboard" }); }}
         />
@@ -3504,6 +3523,19 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
             data to price this yet" dead end. */}
         {hasVerdictOrNumber && (
           <View style={s.shareCtaBar}>
+            {/* REFERRAL NUDGE (2026-12-02): one static line, only on a real
+                buy signal (SOLID/WORTH A LOOK - this screen's two "good
+                result" headlines, same ladder HERO_VERDICT_META maps to
+                tiers "solid"/"hot") and only once the invite link has
+                actually resolved (never a placeholder/fake code). Tapping
+                the SAME button below opens the Share Studio, which now
+                defaults its card footer AND copy-caption text to this same
+                link (see studioPrefs.ts/ShareStudio.tsx) - no second share
+                path to keep in sync, no popup, nothing dismissible to
+                mismanage. */}
+            {inviteInfo && (finalHeadline === "SOLID" || finalHeadline === "WORTH A LOOK") && (
+              <Text style={s.referralNudgeText}>Share this find - you both get +{REFERRAL_REWARD_SCANS} bonus scans {"🎁"}</Text>
+            )}
             <TouchableOpacity
               style={s.shareCtaBtn}
               activeOpacity={0.85}
@@ -3944,6 +3976,7 @@ veloSub: { fontSize: 12, color: C.text3, marginTop: 3 },
   shareCtaBar:      { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 14, backgroundColor: C.bg, borderTopWidth: 1, borderTopColor: C.border },
   shareCtaBtn:      { backgroundColor: C.green, borderRadius: 14, paddingVertical: 16, alignItems: "center", justifyContent: "center" },
   shareCtaBtnText:  { color: C.greenDark, fontSize: 16, fontWeight: "900" },
+  referralNudgeText:{ color: C.text3, fontSize: 12, fontWeight: "700", textAlign: "center", marginBottom: 8 },
   // COLLAPSED ID ROW (2026-11-14, honest-scan-progress item 5): replaces
   // the old full "Help us nail this ID" card for a moderate (not very low)
   // identification-confidence concern.

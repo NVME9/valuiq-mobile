@@ -134,6 +134,13 @@ export interface ShareStudioProps {
   toneOverride?: ShareCardTone;
   displayName?: string | null;
   isOwner?: boolean;
+  // Invite-friends growth loop (2026-12-01, deal-ai-pro's lib/referrals.ts):
+  // when the caller has resolved the user's own invite link, it seeds the
+  // Studio's handle field by default - see studioPrefs.ts's defaultHandle -
+  // and is appended to the "Copy caption" text below. null/omitted (fetch
+  // not resolved yet, or the user is excluded from referrals) just means
+  // neither of those happens; nothing else about the Studio changes.
+  inviteLink?: string | null;
   // Win-variant input. Presence alone selects the Win variant.
   winData?: ShareStudioWinData | null;
   // DEBUG ONLY (owner readout) - which call site opened this Studio
@@ -179,7 +186,7 @@ export default function ShareStudio(props: ShareStudioProps) {
   const {
     visible, onClose, token, scanId, itemName, photoBase64, photoUri,
     paidPrice, sellPrice, profitConfidence, heroVerdict, toneOverride,
-    displayName, isOwner, winData, entryPoint, onLeaderboard,
+    displayName, isOwner, winData, entryPoint, onLeaderboard, inviteLink,
   } = props;
   const isWin = !!winData;
 
@@ -317,7 +324,7 @@ export default function ShareStudio(props: ShareStudioProps) {
       hook: isWin ? (winData && winData.profit > 0 ? WIN_PROFIT_HOOK : null) : DEFAULT_HOOK,
       handleEnabled: false, handle: "", photoMode: DEFAULT_PHOTO_ADJUST.mode, accent: null,
     }));
-    loadStudioPrefs(displayName).then((p) => {
+    loadStudioPrefs(displayName, inviteLink).then((p) => {
       setControls((prev) => ({
         ...prev,
         handleEnabled: p.handleEnabled,
@@ -633,7 +640,12 @@ export default function ShareStudio(props: ShareStudioProps) {
   }
 
   async function copyCaption() {
-    const text = hook ? `${hook}\n\n${CAPTION_TAGLINE}` : CAPTION_TAGLINE;
+    // Invite-friends growth loop: appended as its own line whenever a real
+    // link resolved (never fabricated) - "both get bonus scans" is the
+    // same pitch the result-screen nudge and the web /invite/<code> landing
+    // page use, so the three surfaces read as one consistent offer.
+    const tagline = inviteLink ? `${CAPTION_TAGLINE}\n\nInvite a friend, you both get 5 bonus scans: ${inviteLink}` : CAPTION_TAGLINE;
+    const text = hook ? `${hook}\n\n${tagline}` : tagline;
     try {
       await Clipboard.setStringAsync(text);
       setCopied(true);
