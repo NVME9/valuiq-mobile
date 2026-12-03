@@ -13,7 +13,7 @@ import ApiDebugPanel from "../components/ApiDebugPanel";
 import DeleteAccountModal, { type DeleteAccountDebugState } from "../components/DeleteAccountModal";
 import ReferralCodeEntry from "../components/ReferralCodeEntry";
 import { isBiometricAvailable, isBiometricEnabled, enableBiometric, disableBiometric, getBiometricLabel, authenticateWithBiometrics } from "../lib/biometrics";
-import { API_BASE, deleteAccount, getProfileData, peekProfileData, invalidateProfileCache, setCachedAvatar } from "../lib/api";
+import { API_BASE, deleteAccount, getProfileData, peekProfileData, invalidateProfileCache, setCachedAvatar, getInviteInfo, submitInviteCode } from "../lib/api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Updates from "expo-updates";
 import Constants from "expo-constants";
@@ -30,6 +30,10 @@ import Constants from "expo-constants";
 // for "did my publish land, and which one" (see App.tsx's init() for the
 // check-and-reload-immediately fix that applies updates in the first place).
 const GIT_COMMIT_HASH = Constants.expoConfig?.extra?.gitCommitHash || "unknown";
+
+// Must match lib/referrals.ts's REFERRAL_REWARD_SCANS on deal-ai-pro exactly
+// (display-only here - the server is the one actually granting it).
+const REFERRAL_REWARD_SCANS = 5;
 
 // The single owner/dev allowlist for anything real users must never see -
 // dev-only tools (Reset onboarding, Preview new-user flow) and the build
@@ -227,8 +231,17 @@ export default function ProfileScreen({ token, refreshToken, plan, onLogout, onN
   const [biometricType, setBioType] = useState<"face"|"fingerprint"|"none">("none");
   const [biometricEnabled, setBioEnabled] = useState(false);
   const [userEmail, setUserEmail] = useState("");
+  // INVITE-FRIENDS PROGRAM (2026-12-01) - replaces this screen's old,
+  // never-rendered referralLink/referrals scaffolding (built a link to the
+  // legacy, disabled /r/<userId-slice> route with no backing table at
+  // all - dead code, never shown in any JSX below). Now backed by a real
+  // server-issued code (lib/referrals.ts on deal-ai-pro) via getInviteInfo.
   const [referralLink, setReferralLink] = useState("");
-  const [referrals, setReferrals] = useState({ total: 0, totalEarned: 0, pendingEarned: 0 });
+  const [referrals, setReferrals] = useState({ referredCount: 0, rewardedCount: 0 });
+  const [inviteCodeInput, setInviteCodeInput] = useState("");
+  const [inviteSubmitState, setInviteSubmitState] = useState<"idle"|"submitting"|"success"|"error">("idle");
+  const [inviteSubmitMsg, setInviteSubmitMsg] = useState("");
+  const [inviteEntryExpanded, setInviteEntryExpanded] = useState(false);
   const [showDeletion, setShowDeletion] = useState(false);
   // Backend column defaults to true (SUPABASE_PROFILE.sql) - undefined/null
   // (not yet loaded, or a genuinely missing column on an old row) reads as
@@ -267,15 +280,32 @@ export default function ProfileScreen({ token, refreshToken, plan, onLogout, onN
       }
       const payload = JSON.parse(decoded);
       if (payload.email) setUserEmail(payload.email);
-      if (payload.sub) buildReferralLink(payload.sub);
     } catch {}
   }, [token]);
   const [copied, setCopied] = useState(false);
 
-  useEffect(() => { load(); loadBiometrics(); }, []);
+  useEffect(() => { load(); loadBiometrics(); loadInviteInfo(); }, []);
 
-  function buildReferralLink(userId: string) {
-    setReferralLink(`https://www.getvaluiq.com/r/${userId.slice(0,8)}`);
+  async function loadInviteInfo() {
+    const d = await getInviteInfo(token);
+    if (d.success && d.link) {
+      setReferralLink(d.link);
+      setReferrals({ referredCount: d.referredCount || 0, rewardedCount: d.rewardedCount || 0 });
+    }
+  }
+
+  async function submitInvite() {
+    const trimmed = inviteCodeInput.trim();
+    if (!trimmed) return;
+    setInviteSubmitState("submitting");
+    const r = await submitInviteCode(token, trimmed);
+    if (r.success) {
+      setInviteSubmitState("success");
+      setInviteSubmitMsg("Code applied — you'll both get bonus scans once you start scanning!");
+    } else {
+      setInviteSubmitState("error");
+      setInviteSubmitMsg(r.error || "That code didn't work. Check it and try again.");
+    }
   }
 
   async function copyReferralLink() {
@@ -310,7 +340,6 @@ export default function ProfileScreen({ token, refreshToken, plan, onLogout, onN
     setProfile(d.profile || {});
     setStats(d.stats || {});
     setIsPublic(d.profile?.is_public !== false);
-    if (d.profile?.user_id && !referralLink) buildReferralLink(d.profile.user_id);
     setEarnedIds(new Set((d.badges || []).map((b:any) => b.id)));
     // Get email from profile or decode from JWT token
     const emailFromProfile = d.profile?.email || "";
@@ -829,24 +858,67 @@ export default function ProfileScreen({ token, refreshToken, plan, onLogout, onN
           </View>
         )}
 
-        {/* Share with a friend */}
+        {/* Invite friends (2026-12-01) - invite link + Share button + "You've
+            brought in N resellers" counter, per task spec. No mention of
+            eBay/asking prices/data source anywhere in this copy. */}
             <View style={s.referralCard}>
-              <Text style={s.referralTitle}>{"\uD83D\uDCE4"} Share ValuIQ</Text>
+              <Text style={s.referralTitle}>{"\uD83D\uDCE4"} Invite friends</Text>
               <Text style={s.referralBody}>
-                Know a reseller who'd love this? Send them ValuIQ.
+                Know a reseller who'd love this? Send your invite link \u2014 you'll both get {REFERRAL_REWARD_SCANS} bonus scans once they do their first scan.
+              </Text>
+              {referralLink ? (
+                <TouchableOpacity onPress={async () => { try { await Clipboard.setStringAsync(referralLink); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch {} }}>
+                  <Text style={s.referralLinkText} numberOfLines={1}>{copied ? "Copied!" : referralLink}</Text>
+                </TouchableOpacity>
+              ) : null}
+              <Text style={s.referralCounter}>
+                You've brought in {referrals.referredCount} {referrals.referredCount === 1 ? "reseller" : "resellers"}
+                {referrals.rewardedCount > 0 ? ` (${referrals.rewardedCount} rewarded)` : ""}
               </Text>
               <TouchableOpacity
                 style={s.referralBtn}
+                disabled={!referralLink}
                 onPress={async () => {
                   try {
                     await Share.share({
-                      message: "Check out ValuIQ - scan any item and get its real resale value instantly. https://apps.apple.com/app/id6772601131",
+                      message: `Check out ValuIQ - scan any item and get its real resale value instantly. Use my invite link and we'll both get bonus scans: ${referralLink}`,
                     });
                   } catch {}
                 }}
               >
                 <Text style={s.referralBtnText}>Share with a friend</Text>
               </TouchableOpacity>
+
+              {/* Inbound: entering a FRIEND's invite code (distinct from the
+                  "have a code from a creator?" row below, which is a
+                  separate program). Collapsed by default - only relevant to
+                  someone who hasn't already been attributed to a referrer. */}
+              {inviteSubmitState !== "success" && (
+                inviteEntryExpanded ? (
+                  <View style={{ marginTop: 12 }}>
+                    <Text style={s.referralSubLabel}>Got invited by a friend?</Text>
+                    <TextInput
+                      value={inviteCodeInput}
+                      onChangeText={setInviteCodeInput}
+                      placeholder="Enter their invite code"
+                      placeholderTextColor={C.text4}
+                      autoCapitalize="characters"
+                      autoCorrect={false}
+                      editable={inviteSubmitState !== "submitting"}
+                      style={s.referralInput}
+                    />
+                    {inviteSubmitState === "error" && <Text style={s.referralErrorText}>{inviteSubmitMsg}</Text>}
+                    <TouchableOpacity style={s.referralSubBtn} onPress={submitInvite} disabled={inviteSubmitState === "submitting"}>
+                      <Text style={s.referralSubBtnText}>{inviteSubmitState === "submitting" ? "Applying..." : "Apply code"}</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : (
+                  <TouchableOpacity onPress={() => setInviteEntryExpanded(true)} style={{ marginTop: 10 }}>
+                    <Text style={s.referralSubLabel}>Got invited by a friend? \u2192</Text>
+                  </TouchableOpacity>
+                )
+              )}
+              {inviteSubmitState === "success" && <Text style={s.referralSuccessText}>\u2713 {inviteSubmitMsg}</Text>}
             </View>
 
           {/* History & FAQ */}
@@ -1167,6 +1239,14 @@ const s = StyleSheet.create({
   referralBody:      { color:C.text3, fontSize:13, lineHeight:19, marginBottom:12 },
   referralBtn:       { backgroundColor:C.green, borderRadius:10, padding:12, alignItems:"center" },
   referralBtnText:   { color:C.greenDark, fontSize:14, fontWeight:"800" },
+  referralLinkText:  { color:C.text1, fontSize:13, fontWeight:"700", fontFamily:"monospace" as any, marginBottom:8, textDecorationLine:"underline" as any },
+  referralCounter:   { color:C.text3, fontSize:12.5, marginBottom:12 },
+  referralSubLabel:  { color:C.text3, fontSize:12.5, fontWeight:"700" },
+  referralInput:     { backgroundColor:C.bg, borderWidth:1, borderColor:C.border, borderRadius:8, color:C.text1, fontSize:14, fontWeight:"700", padding:10, marginTop:8, marginBottom:8, textAlign:"center" as any },
+  referralSubBtn:    { backgroundColor:C.surfaceHigh, borderWidth:1, borderColor:C.border, borderRadius:8, paddingVertical:10, alignItems:"center" },
+  referralSubBtnText:{ color:C.text1, fontSize:13, fontWeight:"700" },
+  referralErrorText: { color:C.red, fontSize:12, marginBottom:6, textAlign:"center" as any },
+  referralSuccessText: { color:C.green, fontSize:12.5, fontWeight:"700", marginTop:10 },
   promoCard:         { backgroundColor:C.surface, borderWidth:1, borderColor:C.border, borderRadius:14, padding:16 },
   // BLANK ROW FIX (2026-11-11, round 2): this used to ALSO carry its own
   // borderTopWidth/borderTopColor + marginTop:24 + paddingTop:20 - the row

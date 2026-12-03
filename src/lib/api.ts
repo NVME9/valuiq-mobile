@@ -262,6 +262,35 @@ export async function deleteAccount(token: string): Promise<{ success: boolean; 
     return { success: false, error: "Network error" };
   }
 }
+// INVITE-FRIENDS PROGRAM (2026-12-01) — a distinct system from the creator
+// partner program above (different tables/codes server-side, see deal-ai-
+// pro's lib/referrals.ts). getInviteInfo lazily creates this user's own
+// code and returns it + their invite link + how many friends they've
+// brought in; submitInviteCode attaches a FRIEND's code to this (newly
+// signed-up) account once. Neither ever throws - both callers (Profile
+// screen's invite card) show a graceful fallback/message instead.
+export async function getInviteInfo(token: string): Promise<{ success: boolean; code?: string; link?: string; referredCount?: number; rewardedCount?: number; error?: string }> {
+  try {
+    const r = await fetch(`${API_BASE}/api/invite/code?token=${encodeURIComponent(token)}`);
+    const d = await r.json().catch(() => ({}));
+    return d;
+  } catch {
+    return { success: false, error: "Network error" };
+  }
+}
+export async function submitInviteCode(token: string, code: string): Promise<{ success: boolean; error?: string }> {
+  try {
+    const r = await fetch(`${API_BASE}/api/invite/attribute`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, code }),
+    });
+    const d = await r.json().catch(() => ({}));
+    return { success: !!d?.success, error: d?.error };
+  } catch {
+    return { success: false, error: "Network error" };
+  }
+}
 // CREATOR PARTNER PROGRAM (2026-11-09): POST /api/referral — see
 // deal-ai-pro's app/api/referral/route.ts for the full rule set (approved
 // codes only, self-referral rejected, never overwrites an existing
