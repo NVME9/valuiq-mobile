@@ -9,10 +9,20 @@
 // right after AI consent, same one-shot-per-signup pattern as
 // firstScanNudge). `mode="inline"` renders as a small expandable row
 // (ProfileScreen) that's always available, not just at signup.
+//
+// TWO-TIER ATTRIBUTION (2026-12-05): this is the only "have a code?" entry
+// point in the app — there's no second field anywhere for the newer ungated
+// creator_referrals table. submit() tries the approved-partner path
+// (submitReferralCode / /api/referral) first so that flow behaves exactly
+// as it did before; only when that doesn't succeed (unknown code, already
+// attached, network error, whatever) does it fall back to the ungated
+// submitCreatorReferral (/api/creator-referral), which never rejects a
+// handle. That's why there's no more "Unknown code" error state below -
+// an unvalidated handle has nothing to be "unknown" against anymore.
 import React, { useState } from "react";
 import { View, Text, TextInput, TouchableOpacity, ActivityIndicator, StyleSheet } from "react-native";
 import { C } from "../lib/theme";
-import { submitReferralCode } from "../lib/api";
+import { submitReferralCode, submitCreatorReferral } from "../lib/api";
 
 interface Props {
   token: string;
@@ -31,25 +41,32 @@ export default function ReferralCodeEntry({ token, mode, onDone }: Props) {
   async function submit() {
     const trimmed = code.trim();
     if (!trimmed) return;
+    const normalized = trimmed.toLowerCase().replace(/^@/, "");
     setState("submitting");
     setMessage("");
-    try {
-      const r = await submitReferralCode(token, trimmed);
-      if (r?.success) {
-        setState("success");
-        setMessage("Code applied — thanks for supporting a creator!");
-      } else {
-        setState("error");
-        setMessage(r?.error || "That code didn't work. Check it and try again.");
-      }
-    } catch (e: any) {
-      // Never let a network hiccup here block anything else - same
-      // "logging/measurement must never break the real feature" posture
-      // every other fire-and-forget call in this app follows, applied to
-      // a user-initiated action instead: it just surfaces as a message.
-      setState("error");
-      setMessage("Network error — try again later.");
+
+    const partner = await submitReferralCode(token, normalized);
+    if (partner?.success) {
+      setState("success");
+      setMessage("Code applied — thanks for supporting a creator!");
+      return;
     }
+
+    // Not an approved partner code (or that call failed outright) - fall
+    // back to the ungated creator-referral attribution. There's no
+    // "unknown code" error surfaced here on purpose: an unvalidated handle
+    // always lands as success from the user's point of view.
+    const creator = await submitCreatorReferral(token, normalized);
+    if (creator?.success) {
+      setState("success");
+      setMessage("Code applied — thanks for supporting a creator!");
+      return;
+    }
+
+    // Both calls failed - at this point it's a real infra/network problem,
+    // not an invalid handle, so the generic error is accurate here.
+    setState("error");
+    setMessage("Network error — try again later.");
   }
 
   if (mode === "inline" && !expanded) {

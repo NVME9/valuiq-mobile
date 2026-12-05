@@ -310,6 +310,27 @@ export async function submitReferralCode(token: string, code: string): Promise<{
     return { success: false, error: "Network error" };
   }
 }
+// UNGATED CREATOR ATTRIBUTION (2026-12-05): POST /api/creator-referral —
+// see deal-ai-pro's app/api/creator-referral/route.ts. Unlike
+// submitReferralCode above, there's no partner approval to fail - any
+// handle gets recorded (or silently no-ops server-side). ReferralCodeEntry
+// calls this as a fallback when submitReferralCode doesn't succeed, so a
+// typed-in creator handle that isn't an approved partner code still gets
+// attributed instead of just erroring out. Never throws, same reasoning as
+// every other fire-and-forget attribution call in this file.
+export async function submitCreatorReferral(token: string, ref: string): Promise<{ success: boolean; error?: string }> {
+  try {
+    const r = await fetch(`${API_BASE}/api/creator-referral`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, ref }),
+    });
+    const d = await r.json().catch(() => ({}));
+    return { success: !!d?.success, error: d?.error };
+  } catch {
+    return { success: false, error: "Network error" };
+  }
+}
 export async function updateScan(token: string, id: string, updates: any): Promise<any> {
   const r = await fetch(`${API_BASE}/api/scan-history?token=${token}&id=${id}`, {
     method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(updates),
