@@ -1,31 +1,67 @@
 // CoachMarkPointer.tsx — one step of the guided first-scan tour: a bouncing
-// pointing-hand + tooltip anchored to a REAL control via a `position:
-// "relative"` parent (ScannerScreen places this as an absolutely-positioned
-// sibling right next to the shutter/range/share elements, never a
-// standalone overlay screen). pointerEvents="box-none" on every wrapping
-// view means the empty space this occupies never swallows a tap meant for
-// the real control underneath - only the "Got it"/"Skip tour" text itself
-// is tappable.
+// pointing-hand + wide tooltip card, anchored to a REAL control via a
+// `position: "relative"` parent (ScannerScreen places this as an
+// absolutely-positioned sibling right next to the shutter/Next/Analyze/
+// range/share elements, never a standalone overlay screen).
+// pointerEvents="box-none" on every wrapping view means the empty space
+// this occupies never swallows a tap meant for the real control underneath
+// - only the "Got it"/"Skip tour" text itself is tappable.
+//
+// TWO-PART SPLIT (fixes the 45px-wide, one-word-per-line tooltip bug): the
+// hand MUST stay tight against the real control (so it never covers it,
+// just sits beside/above it), but the tooltip card MUST be a fixed, wide
+// (screen width - 32, capped at 340) card - and a card that wide, if
+// centered on a narrow 74px control (the shutter) or a control sitting off
+// to one side of the screen (the "Next ->" button), would either overflow
+// in a lopsided way or stay comically narrow if simply inlined where the
+// hand lives (an absolutely-positioned child centers on, and is initially
+// width-constrained by, whatever box it's rendered inside). `part="hand"`
+// and `part="card"` let the caller render each piece inside a DIFFERENT
+// `position: "relative"` ancestor - the hand inside the control's own tiny
+// box, the card inside a wider ancestor (e.g. the whole camera-controls row)
+// that is actually centered on the screen. `part="both"` (default) keeps
+// the original single-box behavior for controls that are already
+// screen-centered or full-width (Analyze Now, the sold-range card, the
+// Share button) where no such split is needed.
 import React, { useEffect, useRef } from "react";
-import { Animated, Easing, Text, TouchableOpacity, View, StyleSheet } from "react-native";
+import { Animated, Dimensions, Easing, Text, TouchableOpacity, View, StyleSheet } from "react-native";
 import { C } from "../lib/theme";
 
+const { width: SCREEN_W } = Dimensions.get("window");
+// Explicit width so the card can never shrink-wrap to its parent's box -
+// screen width minus 32px of side margin, capped at 340 on wider phones.
+const CARD_W = Math.min(SCREEN_W - 32, 340);
+
 interface Props {
-  text: string;
-  // "above": tooltip sits above the target, hand points down at it (use
+  // Omit entirely for part="hand" (no text is rendered there).
+  text?: string;
+  // "above": card/hand sit above the target, hand points down at it (use
   // when the target is near the bottom of the screen, nothing below it).
-  // "below": tooltip sits below the target, hand points up at it.
+  // "below": card/hand sit below the target, hand points up at it.
   placement: "above" | "below";
   onSkip: () => void;
   // Omit for a step that advances on its own once the user acts on the
-  // real control (e.g. the shutter) rather than via its own button.
+  // real control (e.g. the shutter, Next, Analyze Now) rather than via its
+  // own button.
   onDismiss?: () => void;
   dismissLabel?: string;
+  // "both" (default): hand + card together, same box - fine for a control
+  // that's already screen-centered or full-width.
+  // "hand"/"card": render only that piece, so the caller can anchor the
+  // card to a wider/better-centered ancestor than the control itself - see
+  // this file's header comment.
+  part?: "both" | "hand" | "card";
+  // Extra px pushing the card further from the target beyond the default
+  // 8px - needed when the card is anchored to a row-level ancestor that
+  // also contains a separately-anchored "hand" instance, so the wide card
+  // clears the hand instead of sitting behind it.
+  anchorOffset?: number;
 }
 
-export default function CoachMarkPointer({ text, placement, onSkip, onDismiss, dismissLabel = "Got it" }: Props) {
+export default function CoachMarkPointer({ text = "", placement, onSkip, onDismiss, dismissLabel = "Got it", part = "both", anchorOffset = 8 }: Props) {
   const bounce = useRef(new Animated.Value(0)).current;
   useEffect(() => {
+    if (part === "card") return;
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(bounce, { toValue: 1, duration: 550, easing: Easing.out(Easing.quad), useNativeDriver: true }),
@@ -34,51 +70,59 @@ export default function CoachMarkPointer({ text, placement, onSkip, onDismiss, d
     );
     loop.start();
     return () => loop.stop();
-  }, [bounce]);
+  }, [bounce, part]);
 
   const translateY = bounce.interpolate({
     inputRange: [0, 1],
     outputRange: placement === "above" ? [0, 8] : [0, -8],
   });
 
-  const hand = (
+  const hand = part !== "card" ? (
     <Animated.Text key="hand" style={[s.hand, { transform: [{ translateY }] }]} pointerEvents="none">
       {placement === "above" ? "👇" : "☝️"}
     </Animated.Text>
-  );
-  const bubble = (
-    <View key="bubble" style={s.bubble}>
-      <Text style={s.bubbleText}>{text}</Text>
-      <View style={s.actionsRow}>
+  ) : null;
+
+  const card = part !== "hand" ? (
+    <View key="card" style={s.cardBlock}>
+      <View style={s.bubble}>
+        <Text style={s.bubbleText}>{text}</Text>
         {onDismiss && (
           <TouchableOpacity onPress={onDismiss} style={s.actionBtn} activeOpacity={0.85}>
             <Text style={s.gotItText}>{dismissLabel}</Text>
           </TouchableOpacity>
         )}
-        <TouchableOpacity onPress={onSkip} style={s.actionBtn} activeOpacity={0.7}>
-          <Text style={s.skipText}>Skip tour</Text>
-        </TouchableOpacity>
       </View>
+      <TouchableOpacity onPress={onSkip} style={s.skipLink} activeOpacity={0.7}>
+        <Text style={s.skipText}>Skip tour</Text>
+      </TouchableOpacity>
     </View>
-  );
+  ) : null;
+
+  const anchorStyle = placement === "above" ? { bottom: "100%" as const, marginBottom: anchorOffset } : { top: "100%" as const, marginTop: anchorOffset };
 
   return (
-    <View pointerEvents="box-none" style={[s.wrap, placement === "above" ? s.above : s.below]}>
-      {placement === "below" ? hand : bubble}
-      {placement === "below" ? bubble : hand}
+    <View pointerEvents="box-none" style={[s.wrap, anchorStyle]}>
+      {placement === "below" ? hand : card}
+      {placement === "below" ? card : hand}
     </View>
   );
 }
 
 const s = StyleSheet.create({
   wrap:     { position: "absolute", left: 0, right: 0, alignItems: "center", zIndex: 50 },
-  above:    { bottom: "100%", marginBottom: 8 },
-  below:    { top: "100%", marginTop: 8 },
   hand:     { fontSize: 30, textAlign: "center" },
-  bubble:   { backgroundColor: C.green, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 10, maxWidth: 240, alignItems: "center" },
-  bubbleText: { color: C.greenDark, fontSize: 13.5, fontWeight: "800", textAlign: "center" },
-  actionsRow: { flexDirection: "row", gap: 16, marginTop: 8 },
-  actionBtn:  { paddingHorizontal: 4, paddingVertical: 4 },
-  gotItText:  { color: C.greenDark, fontSize: 12.5, fontWeight: "900", textDecorationLine: "underline" },
-  skipText:   { color: C.greenDark, fontSize: 12, fontWeight: "700", opacity: 0.75 },
+  cardBlock:{ alignItems: "center" },
+  // Explicit width, never content-driven - this is the fix for the tooltip
+  // collapsing to ~45px and wrapping one word-fragment per line when its
+  // parent box (e.g. the 74px shutter) is narrower than the text.
+  bubble:   { width: CARD_W, backgroundColor: C.green, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 13, alignItems: "flex-start" },
+  bubbleText: { color: C.greenDark, fontSize: 16, fontWeight: "800", textAlign: "left" },
+  actionBtn:  { marginTop: 8, paddingVertical: 2 },
+  gotItText:  { color: C.greenDark, fontSize: 13.5, fontWeight: "900", textDecorationLine: "underline" },
+  // Skip tour lives OUTSIDE the card now (own tappable link, under it) -
+  // a solid dark pill so it stays legible whether it's sitting over the
+  // black camera feed or a light results-screen background.
+  skipLink:   { marginTop: 8, backgroundColor: "rgba(0,0,0,0.55)", borderRadius: 100, paddingHorizontal: 12, paddingVertical: 5 },
+  skipText:   { color: "#fff", fontSize: 12, fontWeight: "700" },
 });

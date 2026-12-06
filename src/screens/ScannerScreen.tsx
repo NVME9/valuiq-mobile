@@ -416,19 +416,23 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
   function declineCheckIn() { setPendingCheckIn(null); setCheckInAsked(true); }
 
   // GUIDED FIRST-SCAN TOUR (pointing-hand coach marks, 2026-12-06): a one-
-  // time, 3-step walkthrough over the REAL camera/result screens, never a
-  // slideshow - step 1 points at the shutter, step 2 at the value+sold
-  // range, step 3 at the Share button (see each one's own render site
-  // below). Deliberately INDEPENDENT of firstScanNudge's own lifecycle -
-  // that flag is cleared the moment a scan STARTS (see onDismissFirstScanNudge's
+  // time, 5-step walkthrough over the REAL camera/review/result screens,
+  // never a slideshow - step 1 points at the shutter, step 2 at "Next ->",
+  // step 3 at "Analyze Now", step 4 at the value+sold range, step 5 at the
+  // Share button (see each one's own render site below). This covers the
+  // WHOLE real flow after the shutter (Next -> Add details -> Analyze Now
+  // -> results), not just the first tap - a first-timer used to be left
+  // with no guidance for those three taps once the shutter step vanished.
+  // Deliberately INDEPENDENT of firstScanNudge's own lifecycle - that flag
+  // is cleared the moment a scan STARTS (see onDismissFirstScanNudge's
   // callers in analyze()/handleBarcode()/runSample() below), well before a
   // result ever lands, so driving this tour off its live value would hide
-  // steps 2/3 entirely. tourEligibleRef freezes firstScanNudge's MOUNT-time
+  // steps 4/5 entirely. tourEligibleRef freezes firstScanNudge's MOUNT-time
   // value instead - a later dismiss of the nudge can never also kill the
   // tour once it's started.
   const COACH_TOUR_DONE_KEY = "@valuiq_coach_tour_done";
   const tourEligibleRef = useRef(firstScanNudge);
-  const [tourStep, setTourStep] = useState<0 | 1 | 2 | 3>(0);
+  const [tourStep, setTourStep] = useState<0 | 1 | 2 | 3 | 4 | 5>(0);
   // Mirrors hasServerRange/hasVerdictOrNumber (computed deep inside the
   // result-step render, see their own definitions below) the instant each
   // render recomputes them - written during render, same pattern as
@@ -447,15 +451,29 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
     setTourStep(0);
     AsyncStorage.setItem(COACH_TOUR_DONE_KEY, "true").catch(() => {});
   }
-  // STEP 1 -> STEP 2/3: the moment a real (non-error) result lands, skip
+  // STEP 1 -> STEP 2: the moment a photo actually lands (shutter tap OR
+  // Library pick - either way the user "acted on" step 1), move the coach
+  // mark to "Next ->", which is the control that appears in this exact
+  // spot the instant photos.length > 0.
+  useEffect(() => {
+    if (tourStep === 1 && photos.length > 0) setTourStep(2);
+  }, [tourStep, photos.length]);
+  // STEP 2 -> STEP 3: the moment Next is tapped (or MAX_PHOTOS auto-
+  // advances straight to Review - takePhoto() does this without a Next
+  // tap), the screen becomes "review" ("Add any details") - move the coach
+  // mark to Analyze Now, the one control that actually submits the scan.
+  useEffect(() => {
+    if (tourStep === 2 && step === "review") setTourStep(3);
+  }, [tourStep, step]);
+  // STEP 3 -> STEP 4/5: the moment a real (non-error) result lands, skip
   // straight past whichever of range/share this particular scan doesn't
   // have (RULE: only point at controls that actually exist), and end the
   // tour outright if neither does.
   useEffect(() => {
-    if (tourStep !== 1) return;
+    if (tourStep !== 3) return;
     if (step !== "result" || !result || result._error) return;
-    if (tourRangeAvailableRef.current) setTourStep(2);
-    else if (tourShareAvailableRef.current) setTourStep(3);
+    if (tourRangeAvailableRef.current) setTourStep(4);
+    else if (tourShareAvailableRef.current) setTourStep(5);
     else endTour();
   }, [step, result, tourStep]);
 
@@ -3157,11 +3175,11 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
                         : `$${serverPriceLow}-$${serverPriceHigh}${sellPriceForProfit > 0 ? ` · typical $${sellPriceForProfit}` : ""}`}
                     </Text>
                   </FlashHighlight>
-                  {tourStep === 2 && (
+                  {tourStep === 4 && (
                     <CoachMarkPointer
-                      text="This is what it's worth — and the real sold range backing it up."
+                      text="This is what it really sells for"
                       placement="below"
-                      onDismiss={() => { if (tourShareAvailableRef.current) setTourStep(3); else endTour(); }}
+                      onDismiss={() => { if (tourShareAvailableRef.current) setTourStep(5); else endTour(); }}
                       onSkip={endTour}
                     />
                   )}
@@ -3597,13 +3615,13 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
               <TouchableOpacity
                 style={s.shareCtaBtn}
                 activeOpacity={0.85}
-                onPress={() => { setStudioOpen(true); if (tourStep === 3) endTour(); }}
+                onPress={() => { setStudioOpen(true); if (tourStep === 5) endTour(); }}
               >
                 <Text style={s.shareCtaBtnText}>Share this find</Text>
               </TouchableOpacity>
-              {tourStep === 3 && (
+              {tourStep === 5 && (
                 <CoachMarkPointer
-                  text="Send this to a friend."
+                  text="Share your find"
                   placement="above"
                   onDismiss={endTour}
                   onSkip={endTour}
@@ -3695,9 +3713,18 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
           </View>
         )}
 
-        <TouchableOpacity style={[s.greenBtn, { marginTop: 14 }]} onPress={() => analyze()}>
-          <Text style={s.greenBtnText}>Analyze Now {'>'}</Text>
-        </TouchableOpacity>
+        <View style={{ position: "relative" }}>
+          <TouchableOpacity style={[s.greenBtn, { marginTop: 14 }]} onPress={() => analyze()}>
+            <Text style={s.greenBtnText}>Analyze Now {'>'}</Text>
+          </TouchableOpacity>
+          {tourStep === 3 && (
+            <CoachMarkPointer
+              text="Skip the details. Tap Analyze Now"
+              placement="above"
+              onSkip={endTour}
+            />
+          )}
+        </View>
       </ScrollView>
     </SafeAreaView>
   );
@@ -3795,24 +3822,33 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
                 adjustsFontSizeToFit's floor (minimumFontScale 0.8 wasn't
                 low enough to avoid ellipsis on an SE-width screen). Shorter
                 copy first, per the sweep principle - not a smaller floor. */}
-            {firstScanNudge ? (
+            {/* TOUR OVERLAP FIX (2026-12-06): both this banner and "Try a
+                sample scan" below are hidden for the whole time a camera-
+                screen tour step (1 or 2) is active - this banner's own
+                copy duplicates what the tour is already saying, and at
+                full width it would sit directly behind/through the tour's
+                card. tourStep is 0 the rest of the time (tour not running,
+                or already past the camera screen), so nothing changes for
+                anyone not mid-tour. */}
+            {firstScanNudge && tourStep === 0 ? (
               <View style={s.camHintCoachWrap}>
                 <Text style={s.camHintCoachTxt} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.7}>
                   Point it at anything near you — see what it actually sold for.
                 </Text>
               </View>
-            ) : (
+            ) : !firstScanNudge ? (
               <Text style={s.camHint} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
                 Snap 1–5 photos — more angles help.
               </Text>
-            )}
+            ) : null}
             {/* TRY A SAMPLE (first-scan onboarding) - first-run only, and
                 only before any photo is taken (once photos exist, the
                 camera's own flow - Next/Analyze - is already in motion,
                 and a sample result replacing it mid-capture would just be
                 confusing). onNavigate untouched - this stays inside the
-                scanner, exactly like a real scan. */}
-            {firstScanNudge && photos.length === 0 && (
+                scanner, exactly like a real scan. Also hidden during the
+                tour - see the comment above. */}
+            {firstScanNudge && tourStep === 0 && photos.length === 0 && (
               <TouchableOpacity style={s.trySampleBtn} onPress={runSample} activeOpacity={0.85}>
                 <Text style={s.trySampleBtnText}>Try a sample scan</Text>
               </TouchableOpacity>
@@ -3843,45 +3879,73 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
               Review) is critical moat data and must never be skippable via
               a shortcut. Before any photo, this slot is an empty
               placeholder (shutter alone, unchanged). */}
-          <View style={s.camControls}>
-            <TouchableOpacity style={s.camSecondBtn} onPress={pickLibrary}>
-              {/* MEASURED BUG: "Library" was clipping to "Libra..." - the
-                  slot had a fixed width (84, tightened from 96 in the prior
-                  pass to make room for the shutter-row action button), which
-                  can't survive a larger device text-size setting. Content-
-                  sized (minWidth only) so the label can never truncate,
-                  regardless of system font scale. */}
-              <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={s.camSecondLabel}>Library</Text>
-            </TouchableOpacity>
-            <View style={{ position: "relative" }}>
-              <TouchableOpacity style={s.shutter} onPress={takePhoto}>
-                <View style={s.shutterInner} />
-                {photos.length > 0 && <View style={s.shutterBadge}><Text style={s.shutterBadgeTxt}>{photos.length}</Text></View>}
+          {/* CAMERA-ROW TOUR WRAP (2026-12-06): position:"relative" around
+              the WHOLE row, not just the shutter - the tour card for steps
+              1/2 is rendered here (part="card"), one level up from any
+              single control, so it's centered on the actual screen width
+              instead of whichever narrow control box it would otherwise be
+              boxed into (74px for the shutter, an off-center ~96px for
+              "Next ->") - see CoachMarkPointer's own header comment for
+              why that split is necessary. The hand for each step still
+              renders right next to ITS OWN control below, in a separate
+              tiny position:"relative" wrapper, so it never drifts from
+              the thing it's pointing at. */}
+          <View style={{ position: "relative" }}>
+            <View style={s.camControls}>
+              <TouchableOpacity style={s.camSecondBtn} onPress={pickLibrary}>
+                {/* MEASURED BUG: "Library" was clipping to "Libra..." - the
+                    slot had a fixed width (84, tightened from 96 in the prior
+                    pass to make room for the shutter-row action button), which
+                    can't survive a larger device text-size setting. Content-
+                    sized (minWidth only) so the label can never truncate,
+                    regardless of system font scale. */}
+                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={s.camSecondLabel}>Library</Text>
               </TouchableOpacity>
-              {tourStep === 1 && photos.length === 0 && (
-                <CoachMarkPointer
-                  text="Scan any item to see what it's worth."
-                  placement="above"
-                  onSkip={endTour}
-                />
+              <View style={{ position: "relative" }}>
+                <TouchableOpacity style={s.shutter} onPress={takePhoto}>
+                  <View style={s.shutterInner} />
+                  {photos.length > 0 && <View style={s.shutterBadge}><Text style={s.shutterBadgeTxt}>{photos.length}</Text></View>}
+                </TouchableOpacity>
+                {tourStep === 1 && photos.length === 0 && (
+                  <CoachMarkPointer part="hand" placement="above" onSkip={endTour} />
+                )}
+              </View>
+              {photos.length > 0 ? (
+                <View style={{ position: "relative" }}>
+                  <TouchableOpacity style={s.camNextBtn} onPress={() => setStep("review")} activeOpacity={0.85}>
+                    <Text style={s.camNextBtnText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
+                      Next {"→"}
+                    </Text>
+                  </TouchableOpacity>
+                  {tourStep === 2 && (
+                    <CoachMarkPointer part="hand" placement="above" onSkip={endTour} />
+                  )}
+                </View>
+              ) : (
+                // BARCODE (2026-10-08): same slot/size/style as Library -
+                // "Library | shutter | Barcode" per spec. Only shown before
+                // any photo is taken (once photos exist, this slot is "Next"
+                // instead, same as before) - entering barcode mode mid-photo-
+                // capture would discard those photos silently, so the control
+                // simply isn't offered there.
+                <TouchableOpacity style={s.camSecondBtn} onPress={() => setMode("barcode")}>
+                  <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={s.camSecondLabel}>Barcode</Text>
+                </TouchableOpacity>
               )}
             </View>
-            {photos.length > 0 ? (
-              <TouchableOpacity style={s.camNextBtn} onPress={() => setStep("review")} activeOpacity={0.85}>
-                <Text style={s.camNextBtnText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
-                  Next {"→"}
-                </Text>
-              </TouchableOpacity>
-            ) : (
-              // BARCODE (2026-10-08): same slot/size/style as Library -
-              // "Library | shutter | Barcode" per spec. Only shown before
-              // any photo is taken (once photos exist, this slot is "Next"
-              // instead, same as before) - entering barcode mode mid-photo-
-              // capture would discard those photos silently, so the control
-              // simply isn't offered there.
-              <TouchableOpacity style={s.camSecondBtn} onPress={() => setMode("barcode")}>
-                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={s.camSecondLabel}>Barcode</Text>
-              </TouchableOpacity>
+            {(tourStep === 1 || tourStep === 2) && (
+              <CoachMarkPointer
+                part="card"
+                placement="above"
+                // Clears the hand (which sits tight against the shutter/
+                // Next button, ~8px + its own ~36px above the control, i.e.
+                // ~24px above camControls' own top edge once its 20px
+                // paddingTop is accounted for) with room to spare - see
+                // this screen's tour summary for the full math.
+                anchorOffset={40}
+                text={tourStep === 1 ? "Tap to snap your item" : "Tap Next"}
+                onSkip={endTour}
+              />
             )}
           </View>
         </View>
