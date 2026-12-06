@@ -25,6 +25,7 @@ import { buildSavedScanView } from "../lib/viewSavedScan";
 import { scheduleSaleCheckIn, requestNotificationPermission } from "../lib/notifications";
 import { PLANS as UPGRADE_PLANS } from "./UpgradeScreen";
 import StagedProgress from "../components/StagedProgress";
+import CoachMarkPointer from "../components/CoachMarkPointer";
 import * as Notifications from "expo-notifications";
 import { matchSpecialtyCategory } from "./SpecialtyScreen";
 import ProfitFlexHero from "../components/ProfitFlexHero";
@@ -413,6 +414,50 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
     if (granted) { try { await scheduleSaleCheckIn(p.scanId, p.itemName); } catch {} }
   }
   function declineCheckIn() { setPendingCheckIn(null); setCheckInAsked(true); }
+
+  // GUIDED FIRST-SCAN TOUR (pointing-hand coach marks, 2026-12-06): a one-
+  // time, 3-step walkthrough over the REAL camera/result screens, never a
+  // slideshow - step 1 points at the shutter, step 2 at the value+sold
+  // range, step 3 at the Share button (see each one's own render site
+  // below). Deliberately INDEPENDENT of firstScanNudge's own lifecycle -
+  // that flag is cleared the moment a scan STARTS (see onDismissFirstScanNudge's
+  // callers in analyze()/handleBarcode()/runSample() below), well before a
+  // result ever lands, so driving this tour off its live value would hide
+  // steps 2/3 entirely. tourEligibleRef freezes firstScanNudge's MOUNT-time
+  // value instead - a later dismiss of the nudge can never also kill the
+  // tour once it's started.
+  const COACH_TOUR_DONE_KEY = "@valuiq_coach_tour_done";
+  const tourEligibleRef = useRef(firstScanNudge);
+  const [tourStep, setTourStep] = useState<0 | 1 | 2 | 3>(0);
+  // Mirrors hasServerRange/hasVerdictOrNumber (computed deep inside the
+  // result-step render, see their own definitions below) the instant each
+  // render recomputes them - written during render, same pattern as
+  // latestVerdictRef above - purely so the tour-advance effect below can
+  // know whether THIS scan's result even has a range/share step to show,
+  // without duplicating either computation.
+  const tourRangeAvailableRef = useRef(false);
+  const tourShareAvailableRef = useRef(false);
+  useEffect(() => {
+    if (!tourEligibleRef.current) return;
+    AsyncStorage.getItem(COACH_TOUR_DONE_KEY).then(done => {
+      if (done !== "true") setTourStep(1);
+    }).catch(() => {});
+  }, []);
+  function endTour() {
+    setTourStep(0);
+    AsyncStorage.setItem(COACH_TOUR_DONE_KEY, "true").catch(() => {});
+  }
+  // STEP 1 -> STEP 2/3: the moment a real (non-error) result lands, skip
+  // straight past whichever of range/share this particular scan doesn't
+  // have (RULE: only point at controls that actually exist), and end the
+  // tour outright if neither does.
+  useEffect(() => {
+    if (tourStep !== 1) return;
+    if (step !== "result" || !result || result._error) return;
+    if (tourRangeAvailableRef.current) setTourStep(2);
+    else if (tourShareAvailableRef.current) setTourStep(3);
+    else endTour();
+  }, [step, result, tourStep]);
 
   // CHECK ITEM CONFIRM (2026-11-15, share-cta-and-check-item): the "Check
   // This Item" card's own re-run - calls rerunScan() directly (the exact
@@ -2385,6 +2430,8 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
     const serverPriceLow = Number(result.priceLow) || null;
     const serverPriceHigh = Number(result.priceHigh) || null;
     const hasServerRange = serverPriceLow != null && serverPriceHigh != null && serverPriceLow > 0 && serverPriceHigh > 0;
+    // Mirrored for the guided tour's step-skip effect - see tourRangeAvailableRef's own comment.
+    tourRangeAvailableRef.current = hasServerRange;
     // RESULT-FIX item 4 (2026-11-15): low===high is not a range, it's one
     // number rendered twice ("Typical range: $16-$16") - every render site
     // below checks this and falls back to the plain "Typical sell $X" copy
@@ -2398,6 +2445,8 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
     // below), and never on the genuine "Not enough data to price this yet"
     // dead end, which has neither a verdict nor a number either.
     const hasVerdictOrNumber = !isCheckItem && (maxBuyLocked || (enteredBp > 0 && finalHeadline != null) || answerMaxBuy != null || sellPriceForProfit > 0);
+    // Mirrored for the guided tour's step-skip effect - see tourShareAvailableRef's own comment.
+    tourShareAvailableRef.current = hasVerdictOrNumber;
     // CHECK ITEM CARD VIEW (2026-11-15): pure derivation, lib/checkItemCard.ts
     // - keeps "never a profit number on a low-confidence identity" unit
     // tested independent of this render. rangeIsSinglePoint threaded through
@@ -3108,6 +3157,14 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
                         : `$${serverPriceLow}-$${serverPriceHigh}${sellPriceForProfit > 0 ? ` · typical $${sellPriceForProfit}` : ""}`}
                     </Text>
                   </FlashHighlight>
+                  {tourStep === 2 && (
+                    <CoachMarkPointer
+                      text="This is what it's worth — and the real sold range backing it up."
+                      placement="below"
+                      onDismiss={() => { if (tourShareAvailableRef.current) setTourStep(3); else endTour(); }}
+                      onSkip={endTour}
+                    />
+                  )}
                 </View>
               ) : null}
 
@@ -3536,13 +3593,23 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
             {inviteInfo && (finalHeadline === "SOLID" || finalHeadline === "WORTH A LOOK") && (
               <Text style={s.referralNudgeText}>Share this find - you both get +{REFERRAL_REWARD_SCANS} bonus scans {"🎁"}</Text>
             )}
-            <TouchableOpacity
-              style={s.shareCtaBtn}
-              activeOpacity={0.85}
-              onPress={() => setStudioOpen(true)}
-            >
-              <Text style={s.shareCtaBtnText}>Share this find</Text>
-            </TouchableOpacity>
+            <View style={{ position: "relative" }}>
+              <TouchableOpacity
+                style={s.shareCtaBtn}
+                activeOpacity={0.85}
+                onPress={() => { setStudioOpen(true); if (tourStep === 3) endTour(); }}
+              >
+                <Text style={s.shareCtaBtnText}>Share this find</Text>
+              </TouchableOpacity>
+              {tourStep === 3 && (
+                <CoachMarkPointer
+                  text="Send this to a friend."
+                  placement="above"
+                  onDismiss={endTour}
+                  onSkip={endTour}
+                />
+              )}
+            </View>
           </View>
         )}
       </SafeAreaView>
@@ -3786,10 +3853,19 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
                   regardless of system font scale. */}
               <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={s.camSecondLabel}>Library</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={s.shutter} onPress={takePhoto}>
-              <View style={s.shutterInner} />
-              {photos.length > 0 && <View style={s.shutterBadge}><Text style={s.shutterBadgeTxt}>{photos.length}</Text></View>}
-            </TouchableOpacity>
+            <View style={{ position: "relative" }}>
+              <TouchableOpacity style={s.shutter} onPress={takePhoto}>
+                <View style={s.shutterInner} />
+                {photos.length > 0 && <View style={s.shutterBadge}><Text style={s.shutterBadgeTxt}>{photos.length}</Text></View>}
+              </TouchableOpacity>
+              {tourStep === 1 && photos.length === 0 && (
+                <CoachMarkPointer
+                  text="Scan any item to see what it's worth."
+                  placement="above"
+                  onSkip={endTour}
+                />
+              )}
+            </View>
             {photos.length > 0 ? (
               <TouchableOpacity style={s.camNextBtn} onPress={() => setStep("review")} activeOpacity={0.85}>
                 <Text style={s.camNextBtnText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>

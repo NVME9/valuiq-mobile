@@ -889,6 +889,22 @@ export default function App() {
     if (previewNewUser) return;
     try { await AsyncStorage.setItem("@valuiq_tour_done", "true"); } catch {}
   }
+  // Dev-only: replay the GUIDED FIRST SCAN (coach-mark tour + "Try a
+  // sample scan" + the soft notification ask) on THIS account without
+  // signing out or touching any scan/account data - unlike resetOnboarding
+  // above, which is for the pre-auth onboarding slides and requires a cold
+  // start. Clears only the three local flags that gate that flow (coach
+  // tour done, sale-checkin notification ask already-asked) and re-arms
+  // firstScanNudge the same way maybeStartFirstScan does for a brand-new
+  // signup, then navigates to Scan so it plays out live.
+  async function replayFirstRun() {
+    try {
+      await AsyncStorage.removeItem("@valuiq_coach_tour_done");
+      await AsyncStorage.removeItem("@valuiq_checkin_asked");
+    } catch {}
+    setFirstScanNudge(true);
+    navigate("scanner");
+  }
   // Toggled from Profile's dev-only "Preview new-user flow" button. Turning
   // it ON resets the LOCAL preview state machine (back to the value screen)
   // without clearing any real AsyncStorage flag or deleting any real data -
@@ -944,7 +960,7 @@ export default function App() {
     }
   }
 
-  const props = { token, refreshToken: session?.refresh_token || "", plan, planLoaded, userId: session?.user?.id, scansLeft, setScansLeft, onNavigate:navigate, onBack:goBack, onLogout:handleLogout, navData, firstScanNudge, onDismissFirstScanNudge: dismissFirstScanNudge, previewNewUser, onTogglePreviewNewUser: togglePreviewNewUser };
+  const props = { token, refreshToken: session?.refresh_token || "", plan, planLoaded, userId: session?.user?.id, scansLeft, setScansLeft, onNavigate:navigate, onBack:goBack, onLogout:handleLogout, navData, firstScanNudge, onDismissFirstScanNudge: dismissFirstScanNudge, previewNewUser, onTogglePreviewNewUser: togglePreviewNewUser, onReplayFirstRun: replayFirstRun };
 
   const SCREENS: Record<Screen,React.ReactNode> = {
     "scanner":      <ScannerScreen {...props} />,

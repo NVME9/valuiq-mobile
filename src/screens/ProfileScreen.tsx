@@ -89,7 +89,7 @@ function getRank(xp: number) {
   return { ...rank, next, progress };
 }
 
-interface Props { token:string; refreshToken:string; plan:string; scansLeft:number|null; setScansLeft:(n:number|null)=>void; onNavigate:(s:string, data?:any)=>void; onBack?:()=>void; onLogout:()=>void; previewNewUser?:boolean; onTogglePreviewNewUser?:()=>void; }
+interface Props { token:string; refreshToken:string; plan:string; scansLeft:number|null; setScansLeft:(n:number|null)=>void; onNavigate:(s:string, data?:any)=>void; onBack?:()=>void; onLogout:()=>void; previewNewUser?:boolean; onTogglePreviewNewUser?:()=>void; onReplayFirstRun?:()=>void; }
 
 const ps = {
   navRow:        { flexDirection:"row" as any, alignItems:"center" as any, padding:16, borderBottomWidth:1, borderBottomColor:C.border, gap:12 },
@@ -115,7 +115,7 @@ const ps = {
   refNote:       { color:C.text4, fontSize:11, marginTop:8, lineHeight:16 },
 };
 
-export default function ProfileScreen({ token, refreshToken, plan, onLogout, onNavigate, previewNewUser, onTogglePreviewNewUser }: Props) {
+export default function ProfileScreen({ token, refreshToken, plan, onLogout, onNavigate, previewNewUser, onTogglePreviewNewUser, onReplayFirstRun }: Props) {
   // Instant-paint from cache on mount, same pattern as Dashboard/History's
   // peekProfileData init - the screen fully unmounts/remounts on every tab
   // switch, so without this a real account flashed to its raw (empty)
@@ -143,6 +143,29 @@ export default function ProfileScreen({ token, refreshToken, plan, onLogout, onN
   const [debugLoaded, setDebugLoaded] = useState(false);
   const [debugStartupError, setDebugStartupError] = useState<string | null>(null);
   const [debugLogEntries, setDebugLogEntries] = useState<string[]>([]);
+
+  // HIDDEN DEV SWITCH (2026-12-06): 5 taps on the build stamp reveals
+  // "Replay first-run" - stays invisible (not just unlabeled) until then,
+  // same spirit as the isOwner gate itself. versionTapCount intentionally
+  // NOT reset on a miss/pause - this is a tap COUNT, not a double-tap-style
+  // gesture, so taps can be spread out and still add up.
+  const [versionTapCount, setVersionTapCount] = useState(0);
+  const [replayFirstRunRevealed, setReplayFirstRunRevealed] = useState(false);
+  function onTapVersionStamp() {
+    const next = versionTapCount + 1;
+    if (next >= 5) { setReplayFirstRunRevealed(true); setVersionTapCount(0); }
+    else setVersionTapCount(next);
+  }
+  function replayFirstRun() {
+    Alert.alert(
+      "Replay first-run? (dev)",
+      "Clears the coach-tour and notification-ask flags and sends you to Scan so the guided first scan plays again. Your scans and account data are untouched.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Replay", onPress: () => onReplayFirstRun && onReplayFirstRun() },
+      ]
+    );
+  }
 
   // 2026-10-11: the two-tap native Alert that used to live here is gone -
   // see DeleteAccountModal.tsx's own header for why (the owner's own
@@ -1087,9 +1110,20 @@ export default function ProfileScreen({ token, refreshToken, plan, onLogout, onN
                   "which commit is this" - cross-check it against
                   `eas update:view <id>`'s gitCommitHash, or against this
                   build's own git commit, to tell the two apart. */}
-              <Text style={s.buildStamp} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>
-                {GIT_COMMIT_HASH} · {Updates.updateId ? Updates.updateId.slice(0, 8) : "embedded"} · {Updates.channel || "no channel"} · {Updates.runtimeVersion || "?"}
-              </Text>
+              <TouchableOpacity onPress={onTapVersionStamp} activeOpacity={0.6}>
+                <Text style={s.buildStamp} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>
+                  {GIT_COMMIT_HASH} · {Updates.updateId ? Updates.updateId.slice(0, 8) : "embedded"} · {Updates.channel || "no channel"} · {Updates.runtimeVersion || "?"}
+                </Text>
+              </TouchableOpacity>
+
+              {/* Hidden until the 5-tap reveal above - "Replay first-run"
+                  intentionally stays off this screen for everyone else,
+                  owner included, until they know to tap for it. */}
+              {replayFirstRunRevealed && (
+                <TouchableOpacity onPress={replayFirstRun} style={s.devResetBtn}>
+                  <Text style={s.devResetBtnTxt}>Replay first-run (dev)</Text>
+                </TouchableOpacity>
+              )}
 
               {/* DEBUG ROW (2026-11-11, OTA crash incident) - collapsed by
                   default, see toggleDebugRow above for load timing. */}
