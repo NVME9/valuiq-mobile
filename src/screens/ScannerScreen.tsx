@@ -441,6 +441,62 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
   // without duplicating either computation.
   const tourRangeAvailableRef = useRef(false);
   const tourShareAvailableRef = useRef(false);
+  // RESULTS-STEP FIX (2026-12-07, real-device tour fix): step 4 used to be
+  // a CoachMarkPointer anchored (via measured position) right inside the
+  // range banner, wherever that banner happened to land in the scroll -
+  // which on a real device could be mid-screen, on top of the Real Sales
+  // row and the CONDITION label below it, with "Skip tour" floating over
+  // the condition buttons on top of that. None of that is reachable if the
+  // user's scroll position hides it, so it could trap a user outright. Step
+  // 4 is now a fixed bottom sheet (own render site, see s.tourSheet below)
+  // that is never positioned over content - it occupies its own row below
+  // the results ScrollView, same slot s.shareCtaBar already uses safely.
+  // The pointing hand is still nice to have, but ONLY if the real anchor
+  // (the range banner, rangeBannerRef below) can be measured - 600ms cap,
+  // then give up on the hand and show the sheet anyway (never block on a
+  // measurement). resultScrollRef lets this step scroll the results view
+  // to the very top the instant it starts, per the same fix.
+  const resultScrollRef = useRef<ScrollView>(null);
+  const resultSafeAreaRef = useRef<View>(null);
+  const rangeBannerRef = useRef<View>(null);
+  const [tourHandTopPx, setTourHandTopPx] = useState<number | null>(null);
+  useEffect(() => {
+    if (tourStep !== 4) { setTourHandTopPx(null); return; }
+    resultScrollRef.current?.scrollTo?.({ y: 0, animated: true });
+    let settled = false;
+    const timer = setTimeout(() => { if (!settled) { settled = true; setTourHandTopPx(null); } }, 600);
+    const raf = requestAnimationFrame(() => {
+      try {
+        rangeBannerRef.current?.measureInWindow?.((bx: number, by: number) => {
+          if (settled) return;
+          try {
+            resultSafeAreaRef.current?.measureInWindow?.((sx: number, sy: number) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              setTourHandTopPx(by - sy);
+            });
+          } catch { if (!settled) { settled = true; clearTimeout(timer); setTourHandTopPx(null); } }
+        });
+      } catch { if (!settled) { settled = true; clearTimeout(timer); setTourHandTopPx(null); } }
+    });
+    return () => { settled = true; clearTimeout(timer); cancelAnimationFrame(raf); };
+  }, [tourStep]);
+  // OWNER-ONLY TOUR DEBUG READOUT: shows the live tourStep plus whether
+  // each step's real anchor is actually present, directly on screen - added
+  // so the one step that was silently trapping users (results, step 4) can
+  // be traced on a real device instead of guessed at from a type-check.
+  function tourDebugOverlay(anchors: Record<string, boolean | null>) {
+    if (!isOwner || tourStep === 0) return null;
+    return (
+      <View pointerEvents="none" style={[s.tourDebugBox, { top: insets.top + 4 }]}>
+        <Text style={s.tourDebugText}>tour step: {tourStep}</Text>
+        {Object.entries(anchors).map(([k, v]) => (
+          <Text key={k} style={s.tourDebugText}>{k}: {v === null ? "n/a" : v ? "found" : "NOT FOUND"}</Text>
+        ))}
+      </View>
+    );
+  }
   useEffect(() => {
     if (!tourEligibleRef.current) return;
     AsyncStorage.getItem(COACH_TOUR_DONE_KEY).then(done => {
@@ -2579,8 +2635,9 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
           });
         }}
       >
-      <SafeAreaView style={s.safe} edges={["top","left","right"]}>
+      <SafeAreaView ref={resultSafeAreaRef} style={s.safe} edges={["top","left","right"]}>
         <StatusBar barStyle="light-content"/>
+        {tourDebugOverlay({ "results range hand": tourStep === 4 ? tourHandTopPx != null : null, "share button": tourStep === 5 ? true : null })}
         {/* Same log-sale flow History uses (one Modal throughout) - opened
             by the "Already sold it?" nudge above, right on this result
             screen instead of a detour through History. A profitable save
@@ -2642,7 +2699,7 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
         {/* paddingBottom covers the sticky Share CTA bar below this
             ScrollView (s.shareCtaBar) - without it, the last card in the
             scroll sits partly behind that bar instead of above it. */}
-        <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{padding:16,paddingBottom:hasVerdictOrNumber?130:60}} showsVerticalScrollIndicator={false}>
+        <ScrollView ref={resultScrollRef} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{padding:16,paddingBottom:(hasVerdictOrNumber||tourStep===4)?130:60}} showsVerticalScrollIndicator={false}>
           {/* SAMPLE RESULT BANNER (first-scan onboarding, 2026-11-30) - this
               is a real result (item_moat tier, real sold-price data), just
               for a fixed demo item instead of whatever the user pointed the
@@ -3163,7 +3220,15 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
                   card already uses) so "range" and "typical" never need two
                   separate reads to reconcile. */}
               {hasServerRange ? (
-                <View style={[s.rangeBanner, { backgroundColor: outcome.accent + "1a", borderColor: outcome.accent + "55" }]}>
+                // TOUR ANCHOR (2026-12-07): rangeBannerRef is ONLY read to
+                // try to place the step-4 pointing hand (see this screen's
+                // own results-step comment above, near rangeBannerRef's
+                // definition) - the step 4 tooltip/Next/Skip itself no
+                // longer lives here at all; it's the fixed s.tourSheet
+                // below, which can never land on top of this banner, the
+                // Real Sales row under it, or the CONDITION picker further
+                // down, the way the old measured-position card could.
+                <View ref={rangeBannerRef} style={[s.rangeBanner, { backgroundColor: outcome.accent + "1a", borderColor: outcome.accent + "55" }]}>
                   <Text></Text>
                   <FlashHighlight flashSeq={refineSeq}>
                     {/* ONE CAVEAT MAX: the "not yet confirmed" qualifier
@@ -3175,14 +3240,6 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
                         : `$${serverPriceLow}-$${serverPriceHigh}${sellPriceForProfit > 0 ? ` · typical $${sellPriceForProfit}` : ""}`}
                     </Text>
                   </FlashHighlight>
-                  {tourStep === 4 && (
-                    <CoachMarkPointer
-                      text="This is what it really sells for"
-                      placement="below"
-                      onDismiss={() => { if (tourShareAvailableRef.current) setTourStep(5); else endTour(); }}
-                      onSkip={endTour}
-                    />
-                  )}
                 </View>
               ) : null}
 
@@ -3583,6 +3640,21 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
 
         </ScrollView>
 
+        {/* TOUR STEP 4 POINTING HAND (2026-12-07): screen-fixed, NOT the
+            old sibling-box CoachMarkPointer hand - the real anchor
+            (rangeBannerRef) lives inside a scrolling ScrollView while this
+            hand has to sit on top of it from outside that ScrollView, so
+            its position has to come from an actual on-screen measurement
+            (tourHandTopPx, set by the effect near rangeBannerRef's own
+            definition above) rather than a relative sibling box. Renders
+            ONLY once that measurement actually succeeds - see this
+            screen's own results-step comment for the 600ms give-up. */}
+        {tourStep === 4 && tourHandTopPx != null && (
+          <View pointerEvents="none" style={[s.tourHandWrap, { top: tourHandTopPx - 34 }]}>
+            <Text style={s.tourHandEmoji}>{"\u{1F447}"}</Text>
+          </View>
+        )}
+
         {/* SHARE CTA BAR (2026-11-15, share-cta-and-check-item): sticky,
             outside the ScrollView above (a sibling, not a child) so it
             stays pinned at the bottom of this screen's own flex:1 area -
@@ -3595,8 +3667,29 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
             the old RevealScreen this bar used to open. Gated on
             hasVerdictOrNumber - never shows on CHECK ITEM (its own card
             above has nothing yet to share) or on the genuine "Not enough
-            data to price this yet" dead end. */}
-        {hasVerdictOrNumber && (
+            data to price this yet" dead end.
+            TOUR STEP 4 (2026-12-07): while the results-range tour step is
+            active, this slot shows s.tourSheet instead - same fixed row,
+            same "never over content" guarantee, with its own Next/Skip
+            tour baked in. This is the one swap; step 5 below still points
+            at the real Share CTA bar itself once step 4 hands off to it. */}
+        {tourStep === 4 ? (
+          <View style={s.tourSheet}>
+            <Text style={s.tourSheetText}>This is the real sold price range for your item.</Text>
+            <View style={s.tourSheetRow}>
+              <TouchableOpacity
+                onPress={() => { if (tourShareAvailableRef.current) setTourStep(5); else endTour(); }}
+                style={s.tourSheetNextBtn}
+                activeOpacity={0.85}
+              >
+                <Text style={s.tourSheetNextText}>Next</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={endTour} style={s.tourSheetSkipBtn} activeOpacity={0.7}>
+                <Text style={s.tourSheetSkipText}>Skip tour</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : hasVerdictOrNumber && (
           <View style={s.shareCtaBar}>
             {/* REFERRAL NUDGE (2026-12-02): one static line, only on a real
                 buy signal (SOLID/WORTH A LOOK - this screen's two "good
@@ -3639,6 +3732,7 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
   if (step === "review") return (
     <SafeAreaView style={s.safe} edges={["top","left","right"]}>
       <StatusBar barStyle="light-content" />
+      {tourDebugOverlay({ "analyze now": tourStep === 3 })}
       <View style={s.nav}>
         {/* result survives here only when this screen was reached via the
             Edit & Rerun pencil - route back to it instead of wiping state
@@ -3719,7 +3813,7 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
           </TouchableOpacity>
           {tourStep === 3 && (
             <CoachMarkPointer
-              text="Skip the details. Tap Analyze Now"
+              text="Details are optional, but the more you add, the better your result. Tap Analyze Now when ready."
               placement="above"
               onSkip={endTour}
             />
@@ -3733,6 +3827,7 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
   if (step === "camera" && mode === "barcode") return (
     <View style={{ flex: 1, backgroundColor: "#000" }}>
       <StatusBar barStyle="light-content" />
+      {tourDebugOverlay({})}
       <CameraView style={{ flex: 1, position: "absolute" as any, top:0, left:0, right:0, bottom:0 }} facing="back"
         barcodeScannerSettings={{ barcodeTypes: ["ean13","ean8","upc_a","upc_e","qr","code128","code39"] }}
         onBarcodeScanned={handleBarcode} />
@@ -3781,6 +3876,7 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
   return (
     <View style={{ flex: 1, backgroundColor: "#000" }}>
       <StatusBar barStyle="light-content" />
+      {tourDebugOverlay({ shutter: tourStep === 1 ? photos.length === 0 : null, next: tourStep === 2 ? photos.length > 0 : null })}
       <CameraView ref={cameraRef} style={{ flex: 1, position: "absolute" as any, top: 0, left: 0, right: 0, bottom: 0 }} facing="back" />
       <View style={{ flex: 1 }}>
         <View style={{ flex: 1 }}>
@@ -3838,7 +3934,7 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
               </View>
             ) : !firstScanNudge ? (
               <Text style={s.camHint} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
-                Snap 1–5 photos — more angles help.
+                Snap 1–3 photos — more angles help.
               </Text>
             ) : null}
             {/* TRY A SAMPLE (first-scan onboarding) - first-run only, and
@@ -3943,7 +4039,7 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
                 // paddingTop is accounted for) with room to spare - see
                 // this screen's tour summary for the full math.
                 anchorOffset={40}
-                text={tourStep === 1 ? "Tap to snap your item" : "Tap Next"}
+                text={tourStep === 1 ? "Take a photo of your item. Add up to 3 for a better result." : "Tap Next"}
                 onSkip={endTour}
               />
             )}
@@ -4116,6 +4212,25 @@ veloSub: { fontSize: 12, color: C.text3, marginTop: 3 },
   shareCtaBar:      { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 14, backgroundColor: C.bg, borderTopWidth: 1, borderTopColor: C.border },
   shareCtaBtn:      { backgroundColor: C.green, borderRadius: 14, paddingVertical: 16, alignItems: "center", justifyContent: "center" },
   shareCtaBtnText:  { color: C.greenDark, fontSize: 16, fontWeight: "900" },
+  // TOUR RESULTS-STEP BOTTOM SHEET (2026-12-07) - occupies the exact same
+  // fixed, below-the-ScrollView row as s.shareCtaBar (see that style's own
+  // comment), so it inherits the same "can never overlap scrolled content"
+  // guarantee instead of being a measured-position floating card.
+  tourSheet:        { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 16, backgroundColor: C.green, borderTopWidth: 1, borderTopColor: C.border },
+  tourSheetText:    { color: C.greenDark, fontSize: 15, fontWeight: "800", marginBottom: 12 },
+  tourSheetRow:     { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  tourSheetNextBtn: { backgroundColor: C.greenDark, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 28 },
+  tourSheetNextText:{ color: "#fff", fontSize: 15, fontWeight: "900" },
+  tourSheetSkipBtn: { paddingVertical: 10, paddingHorizontal: 10 },
+  tourSheetSkipText:{ color: C.greenDark, fontSize: 13, fontWeight: "700", textDecorationLine: "underline" },
+  // TOUR STEP 4 HAND - screen-fixed (outside the ScrollView), positioned
+  // from a real measurement of the range banner (tourHandTopPx) rather
+  // than a relative sibling box - see this screen's results-step comment.
+  tourHandWrap:     { position: "absolute", left: 0, right: 0, alignItems: "center", zIndex: 40 },
+  tourHandEmoji:    { fontSize: 30, textAlign: "center" },
+  // OWNER-ONLY TOUR DEBUG READOUT - see tourDebugOverlay's own comment.
+  tourDebugBox:     { position: "absolute", right: 8, backgroundColor: "rgba(0,0,0,0.75)", borderRadius: 8, paddingHorizontal: 8, paddingVertical: 6, zIndex: 999 },
+  tourDebugText:    { color: "#39ff6a", fontSize: 10, fontWeight: "700" },
   referralNudgeText:{ color: C.text3, fontSize: 12, fontWeight: "700", textAlign: "center", marginBottom: 8 },
   // COLLAPSED ID ROW (2026-11-14, honest-scan-progress item 5): replaces
   // the old full "Help us nail this ID" card for a moderate (not very low)

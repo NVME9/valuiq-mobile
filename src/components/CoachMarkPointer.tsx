@@ -23,6 +23,15 @@
 // the original single-box behavior for controls that are already
 // screen-centered or full-width (Analyze Now, the sold-range card, the
 // Share button) where no such split is needed.
+//
+// SKIP-IN-CARD (2026-12-07, real-device tour fix): "Skip tour" used to be
+// its own floating pill BELOW the card, a second absolutely-positioned box
+// with its own place to drift off-screen or over real controls (this is
+// exactly what happened on the results screen - see ScannerScreen's own
+// results-step comment). It now lives INSIDE the bubble, under the text,
+// right next to "Got it" - one box, so it can never separate from the card
+// and overlap something else, and it's always reachable wherever the card
+// itself ends up.
 import React, { useEffect, useRef } from "react";
 import { Animated, Dimensions, Easing, Text, TouchableOpacity, View, StyleSheet } from "react-native";
 import { C } from "../lib/theme";
@@ -87,15 +96,17 @@ export default function CoachMarkPointer({ text = "", placement, onSkip, onDismi
     <View key="card" style={s.cardBlock}>
       <View style={s.bubble}>
         <Text style={s.bubbleText}>{text}</Text>
-        {onDismiss && (
-          <TouchableOpacity onPress={onDismiss} style={s.actionBtn} activeOpacity={0.85}>
-            <Text style={s.gotItText}>{dismissLabel}</Text>
+        <View style={s.actionRow}>
+          {onDismiss ? (
+            <TouchableOpacity onPress={onDismiss} style={s.actionBtn} activeOpacity={0.85}>
+              <Text style={s.gotItText}>{dismissLabel}</Text>
+            </TouchableOpacity>
+          ) : <View />}
+          <TouchableOpacity onPress={onSkip} style={s.skipBtn} activeOpacity={0.7}>
+            <Text style={s.skipText}>Skip tour</Text>
           </TouchableOpacity>
-        )}
+        </View>
       </View>
-      <TouchableOpacity onPress={onSkip} style={s.skipLink} activeOpacity={0.7}>
-        <Text style={s.skipText}>Skip tour</Text>
-      </TouchableOpacity>
     </View>
   ) : null;
 
@@ -118,11 +129,11 @@ const s = StyleSheet.create({
   // parent box (e.g. the 74px shutter) is narrower than the text.
   bubble:   { width: CARD_W, backgroundColor: C.green, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 13, alignItems: "flex-start" },
   bubbleText: { color: C.greenDark, fontSize: 16, fontWeight: "800", textAlign: "left" },
-  actionBtn:  { marginTop: 8, paddingVertical: 2 },
+  // Got it / Skip tour sit side by side, both inside the bubble - see the
+  // SKIP-IN-CARD comment at the top of this file.
+  actionRow:  { marginTop: 10, flexDirection: "row", alignItems: "center", justifyContent: "space-between", width: "100%" },
+  actionBtn:  { paddingVertical: 2 },
   gotItText:  { color: C.greenDark, fontSize: 13.5, fontWeight: "900", textDecorationLine: "underline" },
-  // Skip tour lives OUTSIDE the card now (own tappable link, under it) -
-  // a solid dark pill so it stays legible whether it's sitting over the
-  // black camera feed or a light results-screen background.
-  skipLink:   { marginTop: 8, backgroundColor: "rgba(0,0,0,0.55)", borderRadius: 100, paddingHorizontal: 12, paddingVertical: 5 },
-  skipText:   { color: "#fff", fontSize: 12, fontWeight: "700" },
+  skipBtn:    { paddingVertical: 2 },
+  skipText:   { color: C.greenDark, fontSize: 12.5, fontWeight: "700", textDecorationLine: "underline", opacity: 0.8 },
 });
