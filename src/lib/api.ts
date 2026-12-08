@@ -52,6 +52,24 @@ export type Session = { access_token: string; refresh_token: string; user: { id:
 
 // ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ AUTH (direct REST ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â no SDK) ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬
 
+// REMOTE FEATURE FLAGS (2026-12-08): tiny, no-auth, env-var-backed flags the
+// app polls at launch (App.tsx's init()) - see deal-ai-pro's
+// app/api/app-config/route.ts for the full reasoning. Fails to the
+// all-off default on any network/parse error - a flag-check failure must
+// never accidentally ENABLE something that was meant to stay gated.
+export interface AppConfig { guestScanEnabled: boolean }
+const APP_CONFIG_DEFAULT: AppConfig = { guestScanEnabled: false };
+export async function getAppConfig(): Promise<AppConfig> {
+  try {
+    const r = await fetchWithTimeout(`${API_BASE}/api/app-config`, {}, DATA_FETCH_TIMEOUT_MS);
+    if (!r.ok) return APP_CONFIG_DEFAULT;
+    const data = await r.json();
+    return { guestScanEnabled: data?.guestScanEnabled === true };
+  } catch {
+    return APP_CONFIG_DEFAULT;
+  }
+}
+
 // Device management
 const DEVICE_KEY = "@valuiq_device_id";
 let _deviceId: string | null = null;
@@ -1392,7 +1410,7 @@ export async function shareWin(
 // in this app follows (see recordSaleOutcome's own fetch). token may be
 // empty for a genuinely anonymous caller - /api/events treats that as
 // user_id:null rather than rejecting the call.
-export async function logEvent(token: string, event: "lock_tap" | "paywall_view" | "paywall_cta_tap" | "purchase_started" | "purchase_cancelled" | "purchase_succeeded" | "purchase_failed" | "restore_tapped" | "restore_succeeded" | "first_scan" | "client_error" | "client_crash_suspected" | "reveal_opened" | "reveal_shared" | "share_studio_opened" | "share_studio_shared", props: Record<string, any> = {}): Promise<void> {
+export async function logEvent(token: string, event: "lock_tap" | "paywall_view" | "paywall_cta_tap" | "purchase_started" | "purchase_cancelled" | "purchase_succeeded" | "purchase_failed" | "restore_tapped" | "restore_succeeded" | "first_scan" | "client_error" | "client_crash_suspected" | "reveal_opened" | "reveal_shared" | "share_studio_opened" | "share_studio_shared" | "guest_scan_complete" | "signup_prompt_shown" | "signup_completed", props: Record<string, any> = {}): Promise<void> {
   try {
     await fetch(`${API_BASE}/api/events`, {
       method: "POST",

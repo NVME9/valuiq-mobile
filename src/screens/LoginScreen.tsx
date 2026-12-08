@@ -30,10 +30,16 @@ interface Props {
   // Apple/Google) omits it, which is falsy and means "existing account,
   // land on Home like normal."
   onLogin: (session: Session, justSignedUp?: boolean) => void;
+  // GUEST FIRST SCAN (2026-12-08): the guest-conversion entry point (App.tsx,
+  // after a guest's one free scan or any gated action) opens straight on the
+  // Create Account form instead of Sign In - everything else about this
+  // screen (mode switcher, OAuth buttons) is unchanged, so a guest who meant
+  // to sign back into an existing account can still switch there in one tap.
+  initialMode?: Mode;
 }
 
-export default function LoginScreen({ onLogin }: Props) {
-  const [mode, setMode]                 = useState<Mode>("signin");
+export default function LoginScreen({ onLogin, initialMode }: Props) {
+  const [mode, setMode]                 = useState<Mode>(initialMode || "signin");
   const [email, setEmail]               = useState("");
   const [password, setPassword]         = useState("");
   const [showPw, setShowPw]             = useState(false);

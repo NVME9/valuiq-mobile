@@ -22,7 +22,7 @@ import ErrorBoundary from "../components/ErrorBoundary";
 import { deriveTagConfirmPending, confirmTagRead, editTagRead } from "../lib/tagConfirmState";
 import { shouldPatchSettledVerdict, settleSignature, type BuyPriceSource } from "../lib/scanSettleState";
 import { buildSavedScanView } from "../lib/viewSavedScan";
-import { scheduleSaleCheckIn, requestNotificationPermission } from "../lib/notifications";
+import { scheduleSaleCheckIn, requestNotificationPermission, scheduleThriftingReminder } from "../lib/notifications";
 import { PLANS as UPGRADE_PLANS } from "./UpgradeScreen";
 import StagedProgress from "../components/StagedProgress";
 import CoachMarkPointer from "../components/CoachMarkPointer";
@@ -93,6 +93,24 @@ function fmtSaleDate(raw: string | null | undefined): string | null {
 // Declining is respected permanently; SaleCapturePrompt (the dashboard
 // banner) is the permission-free fallback for anyone who declines/is denied.
 const CHECKIN_ASKED_KEY = "@valuiq_checkin_asked";
+// THRIFTING REMINDER (2026-12-08): same one-time-ever-per-install contract
+// as CHECKIN_ASKED_KEY above - asked once, right after a user's first
+// completed scan (never a guest's - see isGuest's Props comment), never
+// re-asked on every subsequent first-scan-after-reinstall/account.
+const THRIFT_REMINDER_ASKED_KEY = "@valuiq_thrift_reminder_asked";
+// PAYWALL AUTO-PRESENT, round 2 (2026-12-08, task: "show the existing
+// purchase screen at the first high-value result ... and on the second
+// scan") - two MORE one-time-ever triggers layered alongside the existing
+// AUTO-PRESENT PAYWALL effect (locked maxBuy) below. Separate keys/flags so
+// all three can fire independently without re-showing each other.
+const PAYWALL_SHOWN_HIGH_VALUE_KEY = "@valuiq_paywall_shown_high_value";
+const PAYWALL_SHOWN_SECOND_SCAN_KEY = "@valuiq_paywall_shown_second_scan";
+// Canonical fields this app already shows users verbatim as "Based on N
+// real flips" / "Category sold median $X" (lib/profitOracle.ts's
+// queryMoatSegment, SegmentOutcomesBlock.tsx) - reused here exactly, not
+// re-derived, per the task's own "matched item n>=30 and median >= $30".
+const HIGH_VALUE_MIN_RESOLVED = 30;
+const HIGH_VALUE_MIN_MEDIAN = 30;
 
 // CONDITION MULTIPLIER (2026-09-10, items 5/9) - MUST MATCH
 // lib/profitOracle.ts's CONDITION_MULTIPLIER exactly, or the condition
@@ -142,6 +160,29 @@ interface Props {
   // so reading this once at mount is enough; nothing here needs to react to
   // it changing while already mounted.
   navData?: { viewScan?: any } | null;
+  // GUEST FIRST SCAN (2026-12-08, App.tsx): true only for the single
+  // pre-signup scan an unauthenticated visitor gets. token is "" in this
+  // mode (app/api/lens/route.ts's requiresAnonymousScanGate(userToken)
+  // routes an empty token down its existing anonymous-caller path - the
+  // same one getvaluiq.com's own "1 free scan" web gate already uses, see
+  // lib/anonScanGate.ts/lib/anonScanCostGuard.ts there - never a new
+  // backend behavior). Gates every path in this screen that would otherwise
+  // let a guest trigger a SECOND real scan or an account-only action
+  // (Save/Log Sale, History, Community, Specialty, Thrift Run, Check-Item
+  // re-run) - all of those route to onNavigate("upgrade", ...) instead,
+  // which App.tsx's guest wrapper turns into the sign-up prompt. Also
+  // suppresses the BUY-decision sale-check-in notification ask (no account
+  // yet for a 12-day-later reminder to mean anything) and the first-scan
+  // thrifting-reminder ask below (same reasoning, asked again on the real
+  // first scan after signup instead).
+  isGuest?: boolean;
+  // Fired exactly once, the instant a guest's one scan successfully renders
+  // a result - NOT on navigating away from it (see isGuest's own comment:
+  // this screen stays mounted and showing the real result; only an outbound
+  // action/second attempt routes to the sign-up prompt). App.tsx uses this
+  // to persist "this device has used its free scan" for next launch and to
+  // log guest_scan_complete.
+  onGuestScanComplete?: () => void;
 }
 
 // Reusable collapsed-by-default section: the hero answers the question
@@ -194,7 +235,7 @@ const OWNER_EMAILS = ["natev9@comcast.net", "nvisionsinc@gmail.com", "nathanruss
 // what actually gets credited.
 const REFERRAL_REWARD_SCANS = 5;
 
-export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, onNavigate, onLogout, firstScanNudge, onDismissFirstScanNudge, navData }: Props) {
+export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, onNavigate, onLogout, firstScanNudge, onDismissFirstScanNudge, navData, isGuest = false, onGuestScanComplete }: Props) {
   const isOwner = OWNER_EMAILS.includes(emailFromToken(token).toLowerCase());
   const [permission, requestPermission] = useCameraPermissions();
   // Mirrors permission.granted into the module-level cache the instant it's
@@ -545,6 +586,11 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
   // this result.id is already a real saved scan row (the original scan
   // that produced this CHECK ITEM verdict), not a fresh one `d` creates.
   async function confirmCheckItem(nameOverride?: string) {
+    // GUEST GUARD - see isGuest's own Props comment: a CHECK ITEM re-run is
+    // a second real priced request against a result.id this anonymous scan
+    // likely never got saved under anyway - route to sign-up instead of
+    // attempting it.
+    if (isGuest) { onNavigate("upgrade", { source: "guest_check_item" }); return; }
     const payload = buildCheckItemRerunPayload({
       result, editedName: nameOverride ?? checkItemName, resultCondition, enteredBp: Number(buyPrice) || 0,
     });
@@ -780,6 +826,72 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
     })();
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }, [plan, isOwner, step, result, viewingSavedScan]);
+  // PAYWALL EXPOSURE, trigger 2/3 (2026-12-08, task: "show the existing
+  // purchase screen at the first high-value result ... and on the second
+  // scan") - two MORE one-time-ever auto-presents, same shape as the
+  // AUTO-PRESENT PAYWALL effect above (4s dwell, free-plan non-owner only,
+  // never mid-scan/saved-view/error, never a guest - a guest has no
+  // account to upgrade yet, see isGuest's Props comment) but each gated on
+  // its OWN AsyncStorage flag instead of a daily key, since both of these
+  // are meant to fire exactly once per account, not once per day.
+  //
+  // HIGH-VALUE RESULT: result.segmentOutcomes is the EXACT same canonical
+  // field this screen already shows verbatim as "Based on N real flips" /
+  // "Category sold median $X" (SegmentOutcomesBlock.tsx, backed by
+  // lib/profitOracle.ts's queryMoatSegment/segment_outcomes_stats) - reused
+  // directly, not re-derived, per this app's own reuse-the-canonical-field
+  // convention. resolvedCount is the "matched item n" the task specifies.
+  useEffect(() => {
+    if (isGuest || plan !== "free" || isOwner) return;
+    if (step !== "result" || viewingSavedScan) return;
+    if (!result || result._error) return;
+    const seg = result.segmentOutcomes;
+    const qualifies = seg && Number(seg.resolvedCount) >= HIGH_VALUE_MIN_RESOLVED
+      && seg.medianSoldPrice != null && Number(seg.medianSoldPrice) >= HIGH_VALUE_MIN_MEDIAN;
+    if (!qualifies) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    (async () => {
+      let already: string | null = null;
+      try { already = await AsyncStorage.getItem(PAYWALL_SHOWN_HIGH_VALUE_KEY); } catch {}
+      if (cancelled || already) return;
+      timer = setTimeout(() => {
+        if (cancelled) return;
+        AsyncStorage.setItem(PAYWALL_SHOWN_HIGH_VALUE_KEY, "true").catch(() => {});
+        onNavigate("upgrade", { source: "high_value_result" });
+      }, 4000);
+    })();
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  }, [isGuest, plan, isOwner, step, result, viewingSavedScan]);
+  // SECOND SCAN: scansLeft is already decremented by the time this result
+  // renders (finishAnalyze decrements it in the same tick as setStep
+  // ("result") above it) - a free account starts its first month at
+  // scansLeft===10-count, so scansLeft===8 here means exactly one prior
+  // scan existed before this one, i.e. this is scan #2. A LOCAL
+  // approximation (resets conceptually every billing month, same as
+  // scansLeft itself), not a lifetime server count - acceptable for a UI
+  // nudge, not a number anything is billed on - and the one-time-ever
+  // AsyncStorage flag below means it can only ever fire once regardless of
+  // whether scansLeft reads 8 again in a later month.
+  useEffect(() => {
+    if (isGuest || plan !== "free" || isOwner) return;
+    if (step !== "result" || viewingSavedScan) return;
+    if (!result || result._error) return;
+    if (scansLeft !== 8) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    (async () => {
+      let already: string | null = null;
+      try { already = await AsyncStorage.getItem(PAYWALL_SHOWN_SECOND_SCAN_KEY); } catch {}
+      if (cancelled || already) return;
+      timer = setTimeout(() => {
+        if (cancelled) return;
+        AsyncStorage.setItem(PAYWALL_SHOWN_SECOND_SCAN_KEY, "true").catch(() => {});
+        onNavigate("upgrade", { source: "second_scan" });
+      }, 4000);
+    })();
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  }, [isGuest, plan, isOwner, step, result, viewingSavedScan, scansLeft]);
   const [barcodeScanned, setBarcodeScanned] = useState(false);
   const cameraRef        = useRef<any>(null);
   // CLIENT TIMING INSTRUMENTATION (2026-09-11): real, measured time spent
@@ -1095,6 +1207,18 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
   // UPC last detected (lastBarcodeDataRef) rather than needing a fresh
   // camera detection.
   async function runBarcodeScan(data: string, isRetry: boolean) {
+    // GUEST GUARD - see isGuest's own Props comment + analyze()'s matching
+    // guard below: a guest gets exactly one real scan attempt (photo OR
+    // barcode) per mount. scanAttemptRef is shared by both entry points, so
+    // this also catches "guest already scanned a photo, now scans a
+    // barcode" and vice versa. !isRetry matters: isRetry=true is ALWAYS a
+    // retry of the SAME already-in-flight attempt (auto-retry on a
+    // transient failure, or the "Try Again" button - both resend the same
+    // captured data, never a new capture) - scanAttemptRef is already 1 by
+    // the time one of those fires, so gating on isRetry too (not just the
+    // counter) is what lets the guest's own first attempt actually
+    // complete instead of being blocked by its own retry.
+    if (isGuest && !isRetry && scanAttemptRef.current >= 1) { onNavigate("upgrade", { source: "guest_second_attempt" }); return; }
     setStep("loading");
     // NO PHOTO UPLOAD ON THIS PATH (2026-11-14, honest-scan-progress item
     // 3): the barcode fast path never uploads a photo - lookupUpcFast/
@@ -1182,6 +1306,13 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
   // clears them) instead of a customPhotos override, so "Try Again" resends
   // the exact same photo this attempt captured, not a brand-new scan.
   async function analyze(customPhotos?: string[], isRetry = false) {
+    // GUEST GUARD - see runBarcodeScan's matching guard for the !isRetry
+    // reasoning (lets the guest's own first attempt survive its own
+    // auto-retry/"Try Again" instead of blocking itself). Edit & Rerun
+    // calls this function with isRetry FALSE (see the STALE-STATE FIX
+    // comment below - it clears buyPrice/condition exactly like a fresh
+    // scan), so it's correctly still caught as a second attempt.
+    if (isGuest && !isRetry && scanAttemptRef.current >= 1) { onNavigate("upgrade", { source: "guest_second_attempt" }); return; }
     if (firstScanNudge) onDismissFirstScanNudge && onDismissFirstScanNudge();
     setStep("loading");
     // UPLOAD-DONE RESET (2026-11-14, honest-scan-progress item 3): every
@@ -1462,8 +1593,11 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
     setCheckItemName(d.itemName || d.item_name || "");
     // SALE-CAPTURE MOAT: on a BUY, either schedule (if already allowed) or
     // surface the soft in-app ask. Never fire Apple's cold prompt directly.
+    // Skipped for a guest (isGuest) - no account yet for a 12-day-later
+    // check-in to mean anything, and this would burn the one-shot iOS
+    // permission prompt before sign-up even happens.
     try {
-      if (d && d.decision === "BUY") {
+      if (!isGuest && d && d.decision === "BUY") {
         const sid = d.id || d.scanId || d.scan_id;
         const nm = d.itemName || d.item_name || "your item";
         if (sid) {
@@ -1485,6 +1619,28 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
       }
     } catch {}
     setStep("result");
+    if (isGuest) {
+      // GUEST FIRST SCAN complete - see isGuest's own Props comment. Does
+      // NOT navigate anywhere (the result stays on screen) - App.tsx just
+      // needs to know this device has now used its one free scan.
+      logEvent("", "guest_scan_complete", { decision: d.decision || null, hasError: !!d._error }).catch(() => {});
+      onGuestScanComplete && onGuestScanComplete();
+    } else {
+      // THRIFTING REMINDER (2026-12-08, task item 3): fire-and-forget, right
+      // after a real (non-guest, non-saved-view, non-error - all already
+      // true on this path) scan completes. Same "ask, then schedule" split
+      // requestNotificationPermission/scheduleThriftingReminder already
+      // document - never blocks the result from showing.
+      (async () => {
+        try {
+          const asked = await AsyncStorage.getItem(THRIFT_REMINDER_ASKED_KEY);
+          if (asked === "true") return;
+          await AsyncStorage.setItem(THRIFT_REMINDER_ASKED_KEY, "true");
+          const granted = await requestNotificationPermission();
+          if (granted) await scheduleThriftingReminder();
+        } catch {}
+      })();
+    }
     if (plan === "free") setScansLeft(n => n !== null ? Math.max(0, n - 1) : null);
   }
 
@@ -3376,7 +3532,7 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
                   "Sold one before?" for a PAST flip, "Not sold yet?" for
                   something just bought - no duplication, no tangle. */}
               {result.id && (
-                <TouchableOpacity style={s.soldRow} activeOpacity={0.85} onPress={() => setShowLogSale(true)}>
+                <TouchableOpacity style={s.soldRow} activeOpacity={0.85} onPress={() => isGuest ? onNavigate("upgrade", { source: "guest_save_sale" }) : setShowLogSale(true)}>
                   <Text style={{fontSize:20}}>{"🏆"}</Text>
                   <View style={{flex:1}}>
                     <Text style={s.soldRowTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>

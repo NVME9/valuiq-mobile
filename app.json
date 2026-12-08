@@ -38,6 +38,7 @@
         "backgroundColor": "#111009"
       },
       "package": "com.valuiq.app",
+      "runtimeVersion": "1.2.9",
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.READ_EXTERNAL_STORAGE",

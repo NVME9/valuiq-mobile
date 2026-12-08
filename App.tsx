@@ -7,7 +7,7 @@ import { C } from "./src/lib/theme";
 import LogoBadge from "./src/components/LogoBadge";
 import { KeyboardDoneAccessory } from "./src/components/KeyboardDoneBar";
 import { ScanFrameBackground, ScanCorners } from "./src/components/ScanFrameBackground";
-import { Session, loadSession, saveSession, clearSession, getPlan, getScanCount, refreshToken, isTokenNearExpiry, hasProAccess, hydrateAvatarCache, getScanById, invalidateScanHistoryCache, SessionRestoreNetworkError, logClientError, logEvent, reportClientError, flushQueuedClientErrors } from "./src/lib/api";
+import { Session, loadSession, saveSession, clearSession, getPlan, getScanCount, refreshToken, isTokenNearExpiry, hasProAccess, hydrateAvatarCache, getScanById, invalidateScanHistoryCache, SessionRestoreNetworkError, logClientError, logEvent, reportClientError, flushQueuedClientErrors, getAppConfig } from "./src/lib/api";
 import ErrorBoundary from "./src/components/ErrorBoundary";
 import { readScanStage, clearScanStage } from "./src/lib/scanStage";
 import { installGlobalErrorReporter } from "./src/lib/globalErrorReporter";
@@ -115,6 +115,13 @@ async function syncBiometricToken(refreshed: Session) {
 // starting guess for the badge on next launch (see init()); loadUserData
 // always re-fetches and corrects it, this is never used for feature-gating.
 const LAST_PLAN_KEY = "@valuiq_last_plan";
+// GUEST FIRST SCAN (2026-12-08) - see guestEntryAllowed's own comment below
+// for the full design. Set the instant a guest's one scan completes
+// (onGuestScanComplete); read once at next launch's init().
+const GUEST_SCAN_USED_KEY = "@valuiq_guest_scan_used";
+// Owner-only local override (ProfileScreen's "Force guest-scan flow (dev)")
+// - see guestScanFeatureOn's own comment.
+const FORCE_GUEST_SCAN_KEY = "@valuiq_owner_force_guest_scan";
 
 // ── PLAN, DISPLAY HELPERS ─────────────────────────────────────
 const PLAN_LABEL: Record<string,string> = {
@@ -359,6 +366,34 @@ export default function App() {
   const savedSessionRef = useRef<Session | null>(null);
   const [onboarded, setOnboarded] = useState(false);
   const [aiConsented, setAiConsented] = useState(false);
+  // GUEST FIRST SCAN (2026-12-08): lets a brand-new, unauthenticated
+  // visitor complete ONE real scan (token:"" - app/api/lens/route.ts's
+  // existing requiresAnonymousScanGate/lib/anonScanGate.ts anonymous path,
+  // the same one getvaluiq.com's own "1 free scan" web gate already uses)
+  // before being asked to sign up. guestEntryAllowed is read ONCE at launch
+  // (init(), from @valuiq_guest_scan_used) and deliberately never flipped
+  // mid-session by a completed scan - see onGuestScanComplete's own
+  // comment for why: it decides whether THIS app session is even offered
+  // the camera, not whether the in-progress result screen should be yanked
+  // away. guestFlowStage is the live state: "scan" shows ScannerScreen in
+  // guest mode; any outbound action from it (upgrade/history/community/
+  // specialty/thrift-run/check-item/save - see guestOnNavigate) or a second
+  // scan attempt (ScannerScreen's own isGuest guard) flips it to "prompt",
+  // which shows LoginScreen defaulted to Create Account.
+  const [guestEntryAllowed, setGuestEntryAllowed] = useState(true);
+  const [guestFlowStage, setGuestFlowStage] = useState<"scan" | "prompt">("scan");
+  // REMOTE KILL SWITCH (2026-12-08): guest-first-scan ships OFF by default -
+  // deal-ai-pro's app/api/app-config GUEST_SCAN_ENABLED env var (unset =
+  // false) is the one thing that turns it on for everyone, with no new app
+  // build OR OTA publish needed either way. forceGuestScanOn is the owner-
+  // only escape hatch for testing it before that: a local AsyncStorage
+  // toggle (ProfileScreen's "Force guest-scan flow (dev)" button, isOwner-
+  // gated the same way Preview-new-user-flow/Replay-first-run already are)
+  // that works on just the owner's own device regardless of the remote
+  // flag. Either one being true is enough - see guestScanFeatureOn below.
+  const [guestScanRemoteEnabled, setGuestScanRemoteEnabled] = useState(false);
+  const [forceGuestScanOn, setForceGuestScanOn] = useState(false);
+  const guestScanFeatureOn = guestScanRemoteEnabled || forceGuestScanOn;
   const [firstScanNudge, setFirstScanNudge] = useState(false); // one-line prompt shown on the Scan screen, first launch only
   const firstScanAutoFired = useRef(false);  // auto-drop-into-Scan fires at most once per app session
   // CREATOR PARTNER PROGRAM (2026-11-09): skippable "have a code from a
@@ -784,7 +819,20 @@ export default function App() {
       console.log("[DIAG init] consent read =", consent); if (consent === "true") setAiConsented(true);
       const preview = await AsyncStorage.getItem("@valuiq_preview_new_user");
       if (preview === "true") { setPreviewNewUser(true); setPreviewStep("value"); }
+      // GUEST FIRST SCAN - see guestEntryAllowed's own declaration comment.
+      // Read once, here, same timing as every other launch-time flag above;
+      // never re-checked later this session.
+      const guestUsed = await AsyncStorage.getItem(GUEST_SCAN_USED_KEY);
+      if (guestUsed === "true") setGuestEntryAllowed(false);
+      const forceGuest = await AsyncStorage.getItem(FORCE_GUEST_SCAN_KEY);
+      if (forceGuest === "true") setForceGuestScanOn(true);
     } catch {}
+    // REMOTE KILL SWITCH - see guestScanFeatureOn's own comment. Fire-and-
+    // forget, same posture as every other best-effort network check in
+    // this function (update-check, crash-suspected report, etc.) - never
+    // blocks first paint, and fails to the already-false default on any
+    // network/timeout error (getAppConfig's own fail-closed contract).
+    getAppConfig().then(cfg => { if (cfg.guestScanEnabled) setGuestScanRemoteEnabled(true); }).catch(() => {});
     const saved = await loadSession(); console.log("[DIAG init] loadSession =", saved ? "FOUND" : "NONE");
     if (saved) {
       // MEASURED BUG: DashboardScreen's plan badge used to sit on a
@@ -834,23 +882,74 @@ export default function App() {
     setPlanLoaded(true);
   }
 
-  async function handleLogin(s:Session, justSignedUp?: boolean) {
+  // GUEST FIRST SCAN (2026-12-08): fromGuestConversion is true ONLY for the
+  // sign-up that follows a guest's one free scan (see guestFlowStage's
+  // LoginScreen render below) - suppresses maybeStartFirstScan's usual
+  // auto-drop-into-Scan-with-nudge for a fresh signup, since this user
+  // already just saw a real scan result moments ago; landing them on
+  // Dashboard instead reads as "welcome, you're in" rather than an
+  // immediate repeat of the thing they just did. Referral prompt/
+  // loadUserData etc. are all unaffected - this only narrows the ONE
+  // justSignedUpRef consumer (maybeStartFirstScan).
+  async function handleLogin(s:Session, justSignedUp?: boolean, fromGuestConversion?: boolean) {
     // No explicit setScreen("dashboard") here: `screen` already defaults to
     // "dashboard" and handleLogout already resets it there too, so this was
     // redundant - and, worse, racing the first-scan effect below (both fire
     // off the same `session` change) meant it could stomp a same-tick
     // navigate("scanner") for an already-consented user replaying first
     // launch via the dev reset.
-    justSignedUpRef.current = !!justSignedUp;
-    if (justSignedUp) setReferralPromptPending(true);
+    justSignedUpRef.current = !!justSignedUp && !fromGuestConversion;
+    if (justSignedUp) {
+      setReferralPromptPending(true);
+      if (fromGuestConversion) logEvent(s.access_token, "signup_completed", { source: "guest_conversion" }).catch(() => {});
+    }
     setSession(s);
     await loadUserData(s.access_token);
+  }
+  // GUEST FIRST SCAN: ScannerScreen's onNavigate when isGuest - ANY outbound
+  // action from a guest's one scan (the paywall auto-present effects,
+  // History/Community/Specialty/Thrift-Run taps, Save/Log Sale, Check-Item
+  // re-run, or a second scan attempt - see ScannerScreen.tsx's isGuest Props
+  // comment and its guard call sites) requires an account, so every
+  // destination collapses to the same sign-up prompt here. `dest` is kept
+  // only for the analytics source tag.
+  function guestOnNavigate(dest: string, data?: any) {
+    logEvent("", "signup_prompt_shown", { source: dest }).catch(() => {});
+    setGuestFlowStage("prompt");
+  }
+  // GUEST FIRST SCAN: ScannerScreen's onGuestScanComplete - fires once, the
+  // instant the guest's one scan renders a real result (not on navigating
+  // away from it - see guestEntryAllowed's own comment for why this writes
+  // to AsyncStorage for the NEXT launch rather than touching guestEntryAllowed
+  // itself, which would yank this very result off screen mid-view).
+  function handleGuestScanComplete() {
+    AsyncStorage.setItem(GUEST_SCAN_USED_KEY, "true").catch(() => {});
+  }
+  // Shared by both AIConsentScreen renders below (signed-in and guest) -
+  // same flag, same handler, so consenting once (guest or signed-in) is
+  // never asked again by the other path either.
+  async function agreeToAiConsent() {
+    try {
+      await AsyncStorage.setItem("@valuiq_ai_consent", "true");
+      const chk = await AsyncStorage.getItem("@valuiq_ai_consent");
+      if (chk !== "true") await AsyncStorage.setItem("@valuiq_ai_consent", "true");
+    } catch (e) { console.warn("consent save failed", e); }
+    setAiConsented(true);
   }
 
   async function handleLogout() {
     await clearSession();
     try { await AsyncStorage.removeItem(LAST_PLAN_KEY); } catch {}
     setSession(null); setPlan("free"); setPlanLoaded(false); setScansLeft(null); setScreen("dashboard");
+    // GUEST FIRST SCAN: deliberately NOT resetting guestFlowStage here. If
+    // a guest converted (used their one scan, signed up) and then logs
+    // straight back out in the same app session, the only consequence is
+    // cosmetic - they land back on the sign-up-moded LoginScreen (one tap
+    // to "Sign in" instead) rather than the sign-in-moded one. Resetting it
+    // to "scan" would be WRONG: guestEntryAllowed (the thing that actually
+    // gates camera access) is intentionally never flipped false live this
+    // session either - see its own comment - so a reset here would hand
+    // this device a SECOND free guest scan without an app relaunch.
   }
 
   const token = session?.access_token || "";
@@ -918,6 +1017,16 @@ export default function App() {
     if (!next) setFirstScanNudge(false);
     try { await AsyncStorage.setItem("@valuiq_preview_new_user", next ? "true" : "false"); } catch {}
   }
+  // GUEST FIRST SCAN dev toggle - see guestScanFeatureOn's own comment.
+  // Owner-only (ProfileScreen gates the button on isOwner, same as
+  // togglePreviewNewUser/replayFirstRun above). Persisted so it survives a
+  // sign-out -> the whole point is testing the SIGNED-OUT guest flow on
+  // this one device while the remote flag stays off for everyone else.
+  async function toggleForceGuestScan() {
+    const next = !forceGuestScanOn;
+    setForceGuestScanOn(next);
+    try { await AsyncStorage.setItem(FORCE_GUEST_SCAN_KEY, next ? "true" : "false"); } catch {}
+  }
   // Brand-new users land straight on Scan (not Dashboard) with the nudge,
   // right after AI consent - fires at most once per app session.
   function maybeStartFirstScan() {
@@ -960,7 +1069,7 @@ export default function App() {
     }
   }
 
-  const props = { token, refreshToken: session?.refresh_token || "", plan, planLoaded, userId: session?.user?.id, scansLeft, setScansLeft, onNavigate:navigate, onBack:goBack, onLogout:handleLogout, navData, firstScanNudge, onDismissFirstScanNudge: dismissFirstScanNudge, previewNewUser, onTogglePreviewNewUser: togglePreviewNewUser, onReplayFirstRun: replayFirstRun };
+  const props = { token, refreshToken: session?.refresh_token || "", plan, planLoaded, userId: session?.user?.id, scansLeft, setScansLeft, onNavigate:navigate, onBack:goBack, onLogout:handleLogout, navData, firstScanNudge, onDismissFirstScanNudge: dismissFirstScanNudge, previewNewUser, onTogglePreviewNewUser: togglePreviewNewUser, onReplayFirstRun: replayFirstRun, forceGuestScanOn, onToggleForceGuestScan: toggleForceGuestScan };
 
   const SCREENS: Record<Screen,React.ReactNode> = {
     "scanner":      <ScannerScreen {...props} />,
@@ -1104,16 +1213,30 @@ export default function App() {
                 try { await AsyncStorage.setItem("@valuiq_onboarded","true"); } catch {}
                 setOnboarded(true);
               }} />
-              : <LoginScreen onLogin={handleLogin} />
+              // GUEST FIRST SCAN (2026-12-08) - see guestEntryAllowed's own
+              // declaration comment for the full design. Order matters:
+              // "already in the sign-up prompt" beats "feature off (remote
+              // flag + owner override both false) OR already used this
+              // device's free scan" beats "needs AI consent" beats the
+              // actual guest scan - each a one-way gate forward, never
+              // re-evaluated backward once the user has moved past it this
+              // session. !guestScanFeatureOn is what makes this whole branch
+              // a no-op (falls straight to today's plain LoginScreen) until
+              // GUEST_SCAN_ENABLED is flipped on remotely or the owner
+              // override is set - see guestScanFeatureOn's own comment.
+              : guestFlowStage === "prompt"
+                ? <LoginScreen onLogin={(s, justSignedUp) => handleLogin(s, justSignedUp, true)} initialMode="signup" />
+                : (!guestScanFeatureOn || !guestEntryAllowed)
+                  ? <LoginScreen onLogin={handleLogin} />
+                  : !aiConsented
+                    ? <AIConsentScreen onAgree={agreeToAiConsent} />
+                    : <ScannerScreen
+                        token="" plan="free" scansLeft={null} setScansLeft={() => {}}
+                        onNavigate={guestOnNavigate} onLogout={() => {}}
+                        isGuest onGuestScanComplete={handleGuestScanComplete}
+                      />
         ) : !aiConsented ? (
-          <AIConsentScreen onAgree={async () => {
-            try {
-              await AsyncStorage.setItem("@valuiq_ai_consent", "true");
-              const chk = await AsyncStorage.getItem("@valuiq_ai_consent");
-              if (chk !== "true") await AsyncStorage.setItem("@valuiq_ai_consent", "true");
-            } catch (e) { console.warn("consent save failed", e); }
-            setAiConsented(true);
-          }} />
+          <AIConsentScreen onAgree={agreeToAiConsent} />
         ) : referralPromptPending && !previewNewUser ? (
           // Preview mode skips this too (previewNewUser guard) - same
           // reasoning as dismissFirstScanNudge: preview must never show

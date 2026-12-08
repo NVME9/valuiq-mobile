@@ -74,6 +74,45 @@ export async function scheduleSaleCheckIn(
   }
 }
 
+// Next Saturday at hour:00 local time, strictly in the future - if it's
+// already Saturday past that hour, rolls to the Saturday a week out (never
+// schedules "this morning" for a reminder titled "heading out thrifting").
+function nextSaturdayAt(hour: number): Date {
+  const d = new Date();
+  const daysUntilSat = (6 - d.getDay() + 7) % 7;
+  d.setDate(d.getDate() + daysUntilSat);
+  d.setHours(hour, 0, 0, 0);
+  if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 7);
+  return d;
+}
+
+// One-time thrifting reminder, asked right after a user's first scan
+// (ScannerScreen.tsx) - same "don't request permission here" contract as
+// scheduleSaleCheckIn (caller does the ask via requestNotificationPermission
+// first), and same no-op-if-not-granted behavior.
+export async function scheduleThriftingReminder(): Promise<string | null> {
+  try {
+    const { status } = await Notifications.getPermissionsAsync();
+    if (status !== "granted") return null;
+    const date = nextSaturdayAt(9); // 9am local - "Saturday morning"
+    const id = await Notifications.scheduleNotificationAsync({
+      content: {
+        title: "Heading out thrifting?",
+        body: "Scan before you buy.",
+        data: { type: "thrift_reminder" },
+        ...(Platform.OS === "android" ? { channelId: "sale-checkins" } : {}),
+      },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.DATE,
+        date,
+      },
+    });
+    return id;
+  } catch {
+    return null;
+  }
+}
+
 // Optional: cancel a scheduled check-in (e.g. if the user already marked it sold in-app).
 export async function cancelSaleCheckIn(notificationId: string): Promise<void> {
   try {

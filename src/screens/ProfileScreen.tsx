@@ -89,7 +89,14 @@ function getRank(xp: number) {
   return { ...rank, next, progress };
 }
 
-interface Props { token:string; refreshToken:string; plan:string; scansLeft:number|null; setScansLeft:(n:number|null)=>void; onNavigate:(s:string, data?:any)=>void; onBack?:()=>void; onLogout:()=>void; previewNewUser?:boolean; onTogglePreviewNewUser?:()=>void; onReplayFirstRun?:()=>void; }
+interface Props { token:string; refreshToken:string; plan:string; scansLeft:number|null; setScansLeft:(n:number|null)=>void; onNavigate:(s:string, data?:any)=>void; onBack?:()=>void; onLogout:()=>void; previewNewUser?:boolean; onTogglePreviewNewUser?:()=>void; onReplayFirstRun?:()=>void;
+  // GUEST FIRST SCAN (2026-12-08) - owner-only local override for App.tsx's
+  // remote GUEST_SCAN_ENABLED kill switch, see guestScanFeatureOn's own
+  // comment there. Lets Nate test the signed-out guest flow on his own
+  // device (sign out after flipping this on) while it stays off for
+  // everyone else.
+  forceGuestScanOn?: boolean; onToggleForceGuestScan?: () => void;
+}
 
 const ps = {
   navRow:        { flexDirection:"row" as any, alignItems:"center" as any, padding:16, borderBottomWidth:1, borderBottomColor:C.border, gap:12 },
@@ -115,7 +122,7 @@ const ps = {
   refNote:       { color:C.text4, fontSize:11, marginTop:8, lineHeight:16 },
 };
 
-export default function ProfileScreen({ token, refreshToken, plan, onLogout, onNavigate, previewNewUser, onTogglePreviewNewUser, onReplayFirstRun }: Props) {
+export default function ProfileScreen({ token, refreshToken, plan, onLogout, onNavigate, previewNewUser, onTogglePreviewNewUser, onReplayFirstRun, forceGuestScanOn, onToggleForceGuestScan }: Props) {
   // Instant-paint from cache on mount, same pattern as Dashboard/History's
   // peekProfileData init - the screen fully unmounts/remounts on every tab
   // switch, so without this a real account flashed to its raw (empty)
@@ -1097,6 +1104,22 @@ export default function ProfileScreen({ token, refreshToken, plan, onLogout, onN
               {previewNewUser && (
                 <Text style={[s.devResetBtnTxt, { color: C.green, fontWeight: "800" }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
                   Preview mode is ON — your data is untouched.
+                </Text>
+              )}
+              {/* GUEST FIRST SCAN dev toggle (2026-12-08) - see App.tsx's
+                  guestScanFeatureOn comment. ON here only unlocks the
+                  signed-OUT guest flow for THIS device (via a local
+                  AsyncStorage flag) - sign out after flipping this on to
+                  actually see it; the remote GUEST_SCAN_ENABLED flag (off
+                  by default) is the separate switch for everyone else. */}
+              <TouchableOpacity onPress={onToggleForceGuestScan} style={s.devResetBtn}>
+                <Text style={s.devResetBtnTxt} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+                  {forceGuestScanOn ? "Disable guest-scan flow (dev)" : "Force guest-scan flow (dev)"}
+                </Text>
+              </TouchableOpacity>
+              {forceGuestScanOn && (
+                <Text style={[s.devResetBtnTxt, { color: C.green, fontWeight: "800" }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
+                  ON for this device — sign out to see the guest flow.
                 </Text>
               )}
 
