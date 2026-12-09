@@ -7,7 +7,7 @@ import { C } from "./src/lib/theme";
 import LogoBadge from "./src/components/LogoBadge";
 import { KeyboardDoneAccessory } from "./src/components/KeyboardDoneBar";
 import { ScanFrameBackground, ScanCorners } from "./src/components/ScanFrameBackground";
-import { Session, loadSession, saveSession, clearSession, getPlan, getScanCount, refreshToken, isTokenNearExpiry, hasProAccess, hydrateAvatarCache, getScanById, invalidateScanHistoryCache, SessionRestoreNetworkError, logClientError, logEvent, reportClientError, flushQueuedClientErrors, getAppConfig } from "./src/lib/api";
+import { Session, loadSession, saveSession, clearSession, getPlan, getScanCount, refreshToken, isTokenNearExpiry, hasProAccess, hydrateAvatarCache, getScanById, invalidateScanHistoryCache, SessionRestoreNetworkError, logClientError, logEvent, reportClientError, flushQueuedClientErrors, getAppConfig, resetGuestScanServerState } from "./src/lib/api";
 import ErrorBoundary from "./src/components/ErrorBoundary";
 import { readScanStage, clearScanStage } from "./src/lib/scanStage";
 import { installGlobalErrorReporter } from "./src/lib/globalErrorReporter";
@@ -394,6 +394,15 @@ export default function App() {
   const [guestScanRemoteEnabled, setGuestScanRemoteEnabled] = useState(false);
   const [forceGuestScanOn, setForceGuestScanOn] = useState(false);
   const guestScanFeatureOn = guestScanRemoteEnabled || forceGuestScanOn;
+  // GUEST SCAN DEBUG (2026-12-08, guest-scan-sign-in-redirect fix): last
+  // guest-scan stage/status, reported by ScannerScreen.tsx's
+  // onGuestScanDebug - the only visibility into a guest scan that gets
+  // blocked, since guestOnNavigate (below) collapses every outbound
+  // destination (including scan_limit_reached) straight to the sign-up
+  // prompt with no error card ever shown. Rendered only while
+  // forceGuestScanOn is on (the owner's own dev-testing device) - see the
+  // small banner near the bottom of this file's render.
+  const [guestScanDebug, setGuestScanDebug] = useState<{ stage: string; status: number | null; message: string | null; at: number } | null>(null);
   const [firstScanNudge, setFirstScanNudge] = useState(false); // one-line prompt shown on the Scan screen, first launch only
   const firstScanAutoFired = useRef(false);  // auto-drop-into-Scan fires at most once per app session
   // CREATOR PARTNER PROGRAM (2026-11-09): skippable "have a code from a
@@ -1050,6 +1059,13 @@ export default function App() {
   // immediately, no relaunch/reinstall needed.
   async function resetGuestScanState() {
     try { await AsyncStorage.removeItem(GUEST_SCAN_USED_KEY); } catch {}
+    // SERVER-SIDE RESET (2026-12-08b): the local flag above is only half of
+    // it - deal-ai-pro's guest_mobile_scans table now also remembers this
+    // device (lib/guestMobileScanGate.ts), so without this the very next
+    // scan would still come back "device_used" even with a clean local
+    // state. Fire-and-forget (resetGuestScanServerState never throws) -
+    // this dev button must never hang on a slow/failed network call.
+    resetGuestScanServerState().catch(() => {});
     setGuestEntryAllowed(true);
     setGuestFlowStage("scan");
   }
@@ -1167,6 +1183,21 @@ export default function App() {
     <SafeAreaProvider>
     <View style={s.root}>
       <StatusBar barStyle="light-content" backgroundColor={C.bg} />
+      {/* GUEST SCAN DEBUG (2026-12-08) - see guestScanDebug's own
+          declaration comment. Floats above every screen (ScannerScreen,
+          the sign-up prompt it bounces to, AIConsentScreen) so the owner
+          can see a blocked guest scan's real stage/status even though
+          guestOnNavigate never shows an error card for it. pointerEvents
+          "none" so it never intercepts a tap underneath. */}
+      {forceGuestScanOn && guestScanDebug && (
+        <View pointerEvents="none" style={{ position: "absolute", top: 44, left: 8, right: 8, zIndex: 9999, backgroundColor: "rgba(0,0,0,0.85)", borderRadius: 8, paddingVertical: 5, paddingHorizontal: 9 }}>
+          <Text style={{ color: "#4ade80", fontSize: 11, fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace" }}>
+            guest scan: {guestScanDebug.stage}
+            {guestScanDebug.status != null ? ` · HTTP ${guestScanDebug.status}` : ""}
+            {guestScanDebug.message ? ` · ${guestScanDebug.message}` : ""}
+          </Text>
+        </View>
+      )}
       {/* SplashScreen only for its own fixed-length brand animation; once
           that's done, if session restore is STILL not resolved, LoadingGate
           takes over instead of going blank (SplashScreen's own opacity has
@@ -1260,6 +1291,8 @@ export default function App() {
                         token="" plan="free" scansLeft={null} setScansLeft={() => {}}
                         onNavigate={guestOnNavigate} onLogout={() => {}}
                         isGuest onGuestScanComplete={handleGuestScanComplete}
+                        guestOverride={forceGuestScanOn}
+                        onGuestScanDebug={setGuestScanDebug}
                       />
         ) : !aiConsented ? (
           <AIConsentScreen onAgree={agreeToAiConsent} />

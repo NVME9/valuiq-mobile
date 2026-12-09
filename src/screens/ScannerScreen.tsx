@@ -183,6 +183,22 @@ interface Props {
   // to persist "this device has used its free scan" for next launch and to
   // log guest_scan_complete.
   onGuestScanComplete?: () => void;
+  // DEV OVERRIDE (2026-12-08, guest-scan-sign-in-redirect fix): mirrors
+  // App.tsx's forceGuestScanOn - true only while the owner's local "Force
+  // guest-scan flow (dev)" toggle is on. Sent to the server (lib/api.ts's
+  // scanImage) so Nate's own device can exercise the guest path while the
+  // GUEST_SCAN_ENABLED remote flag stays off, and doubles as the gate for
+  // the debug line below (onGuestScanDebug) - both only ever matter while
+  // this same toggle is on.
+  guestOverride?: boolean;
+  // Owner-only diagnostic (task item 3): fires on every guest-scan outcome
+  // that would otherwise be invisible once App.tsx's guestOnNavigate
+  // collapses it straight to the sign-up prompt with no error on screen -
+  // the second-attempt guard, a scan_limit_reached response, a real
+  // request failure, and a clean success. App.tsx renders the last of
+  // these as a small banner while guestOverride is on, so a blocked guest
+  // scan is visible without console logs.
+  onGuestScanDebug?: (info: { stage: string; status: number | null; message: string | null; at: number }) => void;
 }
 
 // Reusable collapsed-by-default section: the hero answers the question
@@ -235,7 +251,7 @@ const OWNER_EMAILS = ["natev9@comcast.net", "nvisionsinc@gmail.com", "nathanruss
 // what actually gets credited.
 const REFERRAL_REWARD_SCANS = 5;
 
-export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, onNavigate, onLogout, firstScanNudge, onDismissFirstScanNudge, navData, isGuest = false, onGuestScanComplete }: Props) {
+export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, onNavigate, onLogout, firstScanNudge, onDismissFirstScanNudge, navData, isGuest = false, onGuestScanComplete, guestOverride = false, onGuestScanDebug }: Props) {
   const isOwner = OWNER_EMAILS.includes(emailFromToken(token).toLowerCase());
   const [permission, requestPermission] = useCameraPermissions();
   // Mirrors permission.granted into the module-level cache the instant it's
@@ -1312,7 +1328,10 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
     // calls this function with isRetry FALSE (see the STALE-STATE FIX
     // comment below - it clears buyPrice/condition exactly like a fresh
     // scan), so it's correctly still caught as a second attempt.
-    if (isGuest && !isRetry && scanAttemptRef.current >= 1) { onNavigate("upgrade", { source: "guest_second_attempt" }); return; }
+    if (isGuest && !isRetry && scanAttemptRef.current >= 1) {
+      onGuestScanDebug && onGuestScanDebug({ stage: "guest_second_attempt_blocked", status: null, message: null, at: Date.now() });
+      onNavigate("upgrade", { source: "guest_second_attempt" }); return;
+    }
     if (firstScanNudge) onDismissFirstScanNudge && onDismissFirstScanNudge();
     setStep("loading");
     // UPLOAD-DONE RESET (2026-11-14, honest-scan-progress item 3): every
@@ -1394,7 +1413,8 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
           if (myAttempt !== scanAttemptRef.current) return;
           uploadDoneAtRef.current = Date.now();
           setUploadDone(true);
-        }
+        },
+        isGuest ? guestOverride : undefined
       );
       scanStageTimersRef.current.forEach(clearTimeout);
       scanStageTimersRef.current = [];
@@ -1430,6 +1450,7 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
       }
       const info = await recordScanFailure(e);
       reportScanTiming(photosForRefine.length);
+      if (isGuest) onGuestScanDebug && onGuestScanDebug({ stage: info.stage, status: info.status, message: info.message || info.name, at: Date.now() });
       setResult({ _error: e?.message || "Analysis failed", _errorInfo: info });
       setStep("result");
     }
@@ -1484,6 +1505,7 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
   async function finishAnalyze(d: any, photosForRefine: string[], isBarcode: boolean, attempt: number) {
     if (attempt !== scanAttemptRef.current) return;
     if (d.error === "scan_limit_reached") {
+      if (isGuest) onGuestScanDebug && onGuestScanDebug({ stage: d.stage || "scan_limit_reached", status: d.__meta?.status ?? null, message: d.reason || d.error, at: Date.now() });
       onNavigate("upgrade", { source: "scan_limit" });
       return;
     }
@@ -1620,6 +1642,7 @@ export default function ScannerScreen({ token, plan, scansLeft, setScansLeft, on
     } catch {}
     setStep("result");
     if (isGuest) {
+      onGuestScanDebug && onGuestScanDebug({ stage: "success", status: d.__meta?.status ?? 200, message: null, at: Date.now() });
       // GUEST FIRST SCAN complete - see isGuest's own Props comment. Does
       // NOT navigate anywhere (the result stays on screen) - App.tsx just
       // needs to know this device has now used its one free scan.

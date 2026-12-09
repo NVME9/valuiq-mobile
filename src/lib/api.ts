@@ -69,6 +69,29 @@ export async function getAppConfig(): Promise<AppConfig> {
     return APP_CONFIG_DEFAULT;
   }
 }
+// GUEST MOBILE SCAN RESET (2026-12-08b): server side of App.tsx's "Reset
+// guest-scan state" (dev) button - see deal-ai-pro's app/api/guest-scan-
+// reset/route.ts for why this requires guestOverride:true unconditionally
+// (not just GUEST_SCAN_ENABLED) and deletes only THIS device's row in
+// guest_mobile_scans, letting the owner's own phone re-test the real
+// (non-override) 1-free-scan gate from a clean state. Never throws - same
+// best-effort reasoning every other fire-and-forget dev-only call in this
+// file uses; a failed reset just means the next scan still shows
+// "device_used" until retried.
+export async function resetGuestScanServerState(): Promise<{ success: boolean; error?: string }> {
+  try {
+    const deviceId = await getDeviceId();
+    const r = await fetch(`${API_BASE}/api/guest-scan-reset`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceId, guestOverride: true }),
+    });
+    const d = await r.json().catch(() => ({}));
+    return { success: !!d?.success, error: d?.error };
+  } catch {
+    return { success: false, error: "Network error" };
+  }
+}
 
 // Device management
 const DEVICE_KEY = "@valuiq_device_id";
@@ -553,7 +576,7 @@ function postScanRequestXHR(url: string, body: any, onUploadDone?: () => void): 
     }
   });
 }
-export async function scanImage(token: string, photos: string[], description?: string, buyPrice?: number, clientCompressMs?: number, onUploadDone?: () => void): Promise<any> {
+export async function scanImage(token: string, photos: string[], description?: string, buyPrice?: number, clientCompressMs?: number, onUploadDone?: () => void, guestOverride?: boolean): Promise<any> {
   // CLIENT TIMING INSTRUMENTATION (2026-09-11): _t0 marks entry to this
   // function (photos are already captured+compressed by now - see
   // ScannerScreen.tsx's compressMsTotalRef for that cost); clientPrepMs
@@ -580,6 +603,21 @@ export async function scanImage(token: string, photos: string[], description?: s
     debug: true,
     clientCompressMs: clientCompressMs ?? null,
   };
+  // GUEST MOBILE SCAN (2026-12-08): a guest has no userToken (App.tsx passes
+  // token="") - deal-ai-pro's app/api/lens identifies this as anonymous
+  // either way (requiresAnonymousScanGate), but its WEB cookie gate
+  // (lib/anonScanGate.ts) falsely blocks every guest attempt after the
+  // first on this app: RN's native networking persists/resends that
+  // cookie regardless of fetch options, so a guest's second-ever session
+  // on the same phone gets rejected as "already used" with no result. See
+  // deal-ai-pro's lib/guestMobileScanGate.ts for the deviceId-based gate
+  // this app now uses instead. guestOverride mirrors the owner's local
+  // "Force guest-scan flow (dev)" toggle so Nate's own device can test
+  // this path while GUEST_SCAN_ENABLED stays off for everyone else.
+  if (!token) {
+    body.deviceId = await getDeviceId();
+    body.guestOverride = !!guestOverride;
+  }
   try {
     const t = await ImageManipulator.manipulateAsync(
       `data:image/jpeg;base64,${photos[0]}`,
