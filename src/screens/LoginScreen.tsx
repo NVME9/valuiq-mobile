@@ -36,9 +36,23 @@ interface Props {
   // screen (mode switcher, OAuth buttons) is unchanged, so a guest who meant
   // to sign back into an existing account can still switch there in one tap.
   initialMode?: Mode;
+  // GUEST-SCAN REPEAT-LOGIN BUG (2026-12-08): the mount effect below has
+  // always auto-fired a biometric quick-login the instant it finds stored
+  // Face ID/Touch ID credentials, regardless of WHY this screen is being
+  // shown. That's correct for the normal sign-in screen, but wrong while
+  // App.tsx's owner-only "Force guest-scan flow (dev)" override is on: this
+  // screen only mounts there right after a guest scan (or a repeat attempt)
+  // specifically to let an UNAUTHENTICATED visitor sign up, and the owner's
+  // own stored biometric creds (from their real, separate account) were
+  // silently signing them straight back in - every retest after the first
+  // looked like "Face ID keeps prompting and logging me back in" with no way
+  // to actually re-reach the guest flow. App.tsx passes this true only for
+  // that dev-toggle case; every normal caller omits it (falsy), so ordinary
+  // sign-in/sign-out behavior is unchanged.
+  suppressBiometricAutoLogin?: boolean;
 }
 
-export default function LoginScreen({ onLogin, initialMode }: Props) {
+export default function LoginScreen({ onLogin, initialMode, suppressBiometricAutoLogin }: Props) {
   const [mode, setMode]                 = useState<Mode>(initialMode || "signin");
   const [email, setEmail]               = useState("");
   const [password, setPassword]         = useState("");
@@ -60,7 +74,7 @@ export default function LoginScreen({ onLogin, initialMode }: Props) {
         setBioType(type as any);
         const en = await isBiometricEnabled();
         setBioEn(en);
-        if (en) {
+        if (en && !suppressBiometricAutoLogin) {
           const storedEmail = await getBiometricEmail();
           const storedToken = await getBiometricRefreshToken();
           if (storedEmail && storedToken) { handleBiometric(); }

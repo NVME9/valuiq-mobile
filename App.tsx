@@ -19,7 +19,7 @@ import ShareStudio from "./src/components/ShareStudio";
 import { toPendingScan, SaleLoggedPayload } from "./src/lib/saleCapture";
 import * as Updates from "expo-updates";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { isBiometricEnabled, isBiometricAvailable, authenticateWithBiometrics, saveBiometricRefreshToken } from "./src/lib/biometrics";
+import { isBiometricEnabled, isBiometricAvailable, authenticateWithBiometrics, saveBiometricRefreshToken, disableBiometric } from "./src/lib/biometrics";
 import LoginScreen from "./src/screens/LoginScreen";
 import ScannerScreen from "./src/screens/ScannerScreen";
 import DashboardScreen from "./src/screens/DashboardScreen";
@@ -940,6 +940,19 @@ export default function App() {
   async function handleLogout() {
     await clearSession();
     try { await AsyncStorage.removeItem(LAST_PLAN_KEY); } catch {}
+    // GUEST-SCAN REPEAT-LOGIN BUG (2026-12-08): while the owner's "Force
+    // guest-scan flow (dev)" override is on, this device's whole purpose is
+    // repeatedly re-testing the SIGNED-OUT guest flow - the owner's own
+    // biometric creds (enabled during normal, non-guest use of this same
+    // device) must not survive a sign-out here, or LoginScreen's quick-login
+    // would just re-establish a session on the very next mount (the bug
+    // suppressBiometricAutoLogin above only stops the AUTOMATIC fire; the
+    // stored creds themselves need to be gone too). Scoped to forceGuestScanOn
+    // only - a normal user's sign-out must keep their biometric quick-login
+    // working exactly as before.
+    if (forceGuestScanOn) {
+      try { await disableBiometric(); } catch {}
+    }
     setSession(null); setPlan("free"); setPlanLoaded(false); setScansLeft(null); setScreen("dashboard");
     // GUEST FIRST SCAN: deliberately NOT resetting guestFlowStage here. If
     // a guest converted (used their one scan, signed up) and then logs
@@ -1027,6 +1040,19 @@ export default function App() {
     setForceGuestScanOn(next);
     try { await AsyncStorage.setItem(FORCE_GUEST_SCAN_KEY, next ? "true" : "false"); } catch {}
   }
+  // "Reset guest-scan state" (dev) - Profile's button under the toggle
+  // above. guestEntryAllowed/guestFlowStage are read ONCE at launch and then
+  // deliberately frozen for the rest of the session (see their own
+  // declaration comments) specifically so a completed guest scan can't be
+  // yanked away mid-view - which also means nothing short of a cold restart
+  // could ever let the owner repeat the flow without this. Clears the
+  // AsyncStorage flag AND the live state in the same call so a retest works
+  // immediately, no relaunch/reinstall needed.
+  async function resetGuestScanState() {
+    try { await AsyncStorage.removeItem(GUEST_SCAN_USED_KEY); } catch {}
+    setGuestEntryAllowed(true);
+    setGuestFlowStage("scan");
+  }
   // Brand-new users land straight on Scan (not Dashboard) with the nudge,
   // right after AI consent - fires at most once per app session.
   function maybeStartFirstScan() {
@@ -1069,7 +1095,7 @@ export default function App() {
     }
   }
 
-  const props = { token, refreshToken: session?.refresh_token || "", plan, planLoaded, userId: session?.user?.id, scansLeft, setScansLeft, onNavigate:navigate, onBack:goBack, onLogout:handleLogout, navData, firstScanNudge, onDismissFirstScanNudge: dismissFirstScanNudge, previewNewUser, onTogglePreviewNewUser: togglePreviewNewUser, onReplayFirstRun: replayFirstRun, forceGuestScanOn, onToggleForceGuestScan: toggleForceGuestScan };
+  const props = { token, refreshToken: session?.refresh_token || "", plan, planLoaded, userId: session?.user?.id, scansLeft, setScansLeft, onNavigate:navigate, onBack:goBack, onLogout:handleLogout, navData, firstScanNudge, onDismissFirstScanNudge: dismissFirstScanNudge, previewNewUser, onTogglePreviewNewUser: togglePreviewNewUser, onReplayFirstRun: replayFirstRun, forceGuestScanOn, onToggleForceGuestScan: toggleForceGuestScan, onResetGuestScanState: resetGuestScanState };
 
   const SCREENS: Record<Screen,React.ReactNode> = {
     "scanner":      <ScannerScreen {...props} />,
@@ -1225,9 +1251,9 @@ export default function App() {
               // GUEST_SCAN_ENABLED is flipped on remotely or the owner
               // override is set - see guestScanFeatureOn's own comment.
               : guestFlowStage === "prompt"
-                ? <LoginScreen onLogin={(s, justSignedUp) => handleLogin(s, justSignedUp, true)} initialMode="signup" />
+                ? <LoginScreen onLogin={(s, justSignedUp) => handleLogin(s, justSignedUp, true)} initialMode="signup" suppressBiometricAutoLogin={forceGuestScanOn} />
                 : (!guestScanFeatureOn || !guestEntryAllowed)
-                  ? <LoginScreen onLogin={handleLogin} />
+                  ? <LoginScreen onLogin={handleLogin} suppressBiometricAutoLogin={forceGuestScanOn} />
                   : !aiConsented
                     ? <AIConsentScreen onAgree={agreeToAiConsent} />
                     : <ScannerScreen

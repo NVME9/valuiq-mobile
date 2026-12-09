@@ -96,6 +96,10 @@ interface Props { token:string; refreshToken:string; plan:string; scansLeft:numb
   // device (sign out after flipping this on) while it stays off for
   // everyone else.
   forceGuestScanOn?: boolean; onToggleForceGuestScan?: () => void;
+  // "Reset guest-scan state" (dev) - clears the device's one-guest-scan-used
+  // flag and the live guest-flow state so the owner can repeat the flow
+  // without a reinstall/cold-restart. See App.tsx's resetGuestScanState.
+  onResetGuestScanState?: () => void;
 }
 
 const ps = {
@@ -122,7 +126,7 @@ const ps = {
   refNote:       { color:C.text4, fontSize:11, marginTop:8, lineHeight:16 },
 };
 
-export default function ProfileScreen({ token, refreshToken, plan, onLogout, onNavigate, previewNewUser, onTogglePreviewNewUser, onReplayFirstRun, forceGuestScanOn, onToggleForceGuestScan }: Props) {
+export default function ProfileScreen({ token, refreshToken, plan, onLogout, onNavigate, previewNewUser, onTogglePreviewNewUser, onReplayFirstRun, forceGuestScanOn, onToggleForceGuestScan, onResetGuestScanState }: Props) {
   // Instant-paint from cache on mount, same pattern as Dashboard/History's
   // peekProfileData init - the screen fully unmounts/remounts on every tab
   // switch, so without this a real account flashed to its raw (empty)
@@ -1118,9 +1122,23 @@ export default function ProfileScreen({ token, refreshToken, plan, onLogout, onN
                 </Text>
               </TouchableOpacity>
               {forceGuestScanOn && (
-                <Text style={[s.devResetBtnTxt, { color: C.green, fontWeight: "800" }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
-                  ON for this device — sign out to see the guest flow.
-                </Text>
+                <>
+                  <Text style={[s.devResetBtnTxt, { color: C.green, fontWeight: "800" }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
+                    ON for this device — sign out to see the guest flow.
+                  </Text>
+                  {/* Reset guest-scan state (dev, 2026-12-08) - guestEntryAllowed/
+                      guestFlowStage are frozen for the rest of the app session
+                      the instant they're read/set (see App.tsx's own comments),
+                      so without this the owner could only repeat the guest flow
+                      by reinstalling or cold-restarting between attempts. Clears
+                      the one-guest-scan-used flag and resets the live guest-flow
+                      state in one tap; has no effect on any real account data. */}
+                  <TouchableOpacity onPress={onResetGuestScanState} style={s.devResetBtn}>
+                    <Text style={s.devResetBtnTxt} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+                      Reset guest-scan state (dev)
+                    </Text>
+                  </TouchableOpacity>
+                </>
               )}
 
               {/* Build/version stamp - see GIT_COMMIT_HASH comment above.
