@@ -19,7 +19,7 @@ import ShareStudio from "./src/components/ShareStudio";
 import { toPendingScan, SaleLoggedPayload } from "./src/lib/saleCapture";
 import * as Updates from "expo-updates";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { isBiometricEnabled, isBiometricAvailable, authenticateWithBiometrics, saveBiometricRefreshToken, disableBiometric } from "./src/lib/biometrics";
+import { isBiometricEnabled, isBiometricAvailable, authenticateWithBiometrics, saveBiometricRefreshToken } from "./src/lib/biometrics";
 import LoginScreen from "./src/screens/LoginScreen";
 import ScannerScreen from "./src/screens/ScannerScreen";
 import DashboardScreen from "./src/screens/DashboardScreen";
@@ -949,19 +949,19 @@ export default function App() {
   async function handleLogout() {
     await clearSession();
     try { await AsyncStorage.removeItem(LAST_PLAN_KEY); } catch {}
-    // GUEST-SCAN REPEAT-LOGIN BUG (2026-12-08): while the owner's "Force
-    // guest-scan flow (dev)" override is on, this device's whole purpose is
-    // repeatedly re-testing the SIGNED-OUT guest flow - the owner's own
-    // biometric creds (enabled during normal, non-guest use of this same
-    // device) must not survive a sign-out here, or LoginScreen's quick-login
-    // would just re-establish a session on the very next mount (the bug
-    // suppressBiometricAutoLogin above only stops the AUTOMATIC fire; the
-    // stored creds themselves need to be gone too). Scoped to forceGuestScanOn
-    // only - a normal user's sign-out must keep their biometric quick-login
-    // working exactly as before.
-    if (forceGuestScanOn) {
-      try { await disableBiometric(); } catch {}
-    }
+    // GUEST-SCAN REPEAT-LOGIN BUG, REVERTED (2026-12-08c, Face ID regression
+    // fix): this used to call disableBiometric() here when forceGuestScanOn
+    // was on, to stop LoginScreen's quick-login from re-establishing a
+    // session on the owner's own device mid-guest-testing. That was already
+    // unnecessary - LoginScreen's quick-login auto-fire is gated on
+    // suppressBiometricAutoLogin={forceGuestScanOn} (passed below), which
+    // covers exactly this case on its own. disableBiometric() wiped the
+    // owner's permanent ENABLED_KEY/app-lock preference too, not just the
+    // guest-testing-only quick-login token, so turning the dev toggle back
+    // OFF never restored it: runBiometricGate() (isBiometricEnabled() check)
+    // stayed unlocked for every future launch until Face ID was manually
+    // re-enabled. Removed outright rather than narrowed, since the thing it
+    // was guarding against doesn't exist.
     setSession(null); setPlan("free"); setPlanLoaded(false); setScansLeft(null); setScreen("dashboard");
     // GUEST FIRST SCAN: deliberately NOT resetting guestFlowStage here. If
     // a guest converted (used their one scan, signed up) and then logs
