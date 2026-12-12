@@ -7,8 +7,10 @@
 //
 // `mode="screen"` renders as a full one-time step (App.tsx, sequenced
 // right after AI consent, same one-shot-per-signup pattern as
-// firstScanNudge). `mode="inline"` renders as a small expandable row
-// (ProfileScreen) that's always available, not just at signup.
+// firstScanNudge). `mode="inline"` renders as an always-expanded card
+// (ProfileScreen, top of screen) that's always available, not just at
+// signup - no tap-to-expand, since that's what made it hard to find
+// (2026-12-12).
 //
 // TWO-TIER ATTRIBUTION (2026-12-05): this is the only "have a code?" entry
 // point in the app — there's no second field anywhere for the newer ungated
@@ -33,7 +35,6 @@ interface Props {
 type SubmitState = "idle" | "submitting" | "success" | "error";
 
 export default function ReferralCodeEntry({ token, mode, onDone }: Props) {
-  const [expanded, setExpanded] = useState(mode === "screen");
   const [code, setCode] = useState("");
   const [state, setState] = useState<SubmitState>("idle");
   const [message, setMessage] = useState("");
@@ -69,40 +70,25 @@ export default function ReferralCodeEntry({ token, mode, onDone }: Props) {
     setMessage("Network error — try again later.");
   }
 
-  if (mode === "inline" && !expanded) {
-    // GUARD (2026-11-11, blank-row round 2): this is the one row of this
-    // component that lives permanently in ProfileScreen's nav list (see
-    // that file's own blank-row fix) - if its label is ever empty (a
-    // future edit that parameterizes it, a bad translation, etc.), render
-    // nothing instead of an icon+chevron row with a blank middle, which is
-    // exactly the bug this guard exists to prevent from coming back as.
-    const label = "Have a code from a creator?";
-    if (!label) return null;
-    return (
-      <TouchableOpacity style={st.navRow} onPress={() => setExpanded(true)}>
-        <Text style={st.navIcon}>🎟️</Text>
-        <Text style={st.navLabel}>{label}</Text>
-        <Text style={st.navArrow}>›</Text>
-      </TouchableOpacity>
-    );
-  }
-
   const Wrapper = mode === "screen" ? FullScreenWrapper : InlineWrapper;
+  // mode="screen" keeps its original signup-time wording; mode="inline"
+  // (ProfileScreen, top-of-screen card) uses the wording Nate asked for
+  // when he couldn't find this at all (2026-12-12).
+  const title = mode === "screen" ? "Have a code from a creator?" : "Have a creator code?";
 
   return (
     <Wrapper>
-      <Text style={st.title}>Have a code from a creator?</Text>
+      <Text style={st.title}>{title}</Text>
       <Text style={st.subtitle}>Totally optional — enter it below.</Text>
 
       {state === "success" ? (
         <>
           <Text style={st.successText}>✓ {message}</Text>
-          <TouchableOpacity
-            style={st.primaryBtn}
-            onPress={() => { if (mode === "inline") setExpanded(false); onDone && onDone(); }}
-          >
-            <Text style={st.primaryBtnText}>Done</Text>
-          </TouchableOpacity>
+          {mode === "screen" && (
+            <TouchableOpacity style={st.primaryBtn} onPress={() => onDone && onDone()}>
+              <Text style={st.primaryBtnText}>Done</Text>
+            </TouchableOpacity>
+          )}
         </>
       ) : (
         <>
@@ -127,7 +113,7 @@ export default function ReferralCodeEntry({ token, mode, onDone }: Props) {
               ? <ActivityIndicator color={C.greenDark} />
               : <Text style={st.primaryBtnText}>Submit</Text>}
           </TouchableOpacity>
-          <TouchableOpacity onPress={() => { if (mode === "inline") { setExpanded(false); setCode(""); setState("idle"); } onDone && onDone(); }}>
+          <TouchableOpacity onPress={() => { setCode(""); setState("idle"); onDone && onDone(); }}>
             <Text style={st.skipText}>Skip</Text>
           </TouchableOpacity>
         </>
@@ -148,14 +134,6 @@ function InlineWrapper({ children }: { children: React.ReactNode }) {
 }
 
 const st = StyleSheet.create({
-  // Matches ProfileScreen's ps.navRow exactly (flat divider row, not a
-  // boxed card) - this row sits in that same list, directly above the
-  // Account section's own border-top divider, and a different box style
-  // here read as a stray/empty-looking row breaking up the list.
-  navRow: { flexDirection: "row", alignItems: "center", padding: 16, borderBottomWidth: 1, borderBottomColor: C.border, gap: 12 },
-  navIcon: { fontSize: 20, width: 28, textAlign: "center" },
-  navLabel: { flex: 1, color: C.text1, fontSize: 14, fontWeight: "600" },
-  navArrow: { color: C.text4, fontSize: 18 },
   screenRoot: { flex: 1, backgroundColor: C.bg, alignItems: "center", justifyContent: "center", padding: 24 },
   screenCard: { width: "100%", maxWidth: 400, backgroundColor: C.surface, borderWidth: 1, borderColor: C.border, borderRadius: 18, padding: 22 },
   inlineCard: { backgroundColor: C.surface, borderWidth: 1, borderColor: C.border, borderRadius: 12, padding: 16, marginBottom: 10 },

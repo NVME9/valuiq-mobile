@@ -604,6 +604,12 @@ export default function ProfileScreen({ token, refreshToken, plan, onLogout, onN
           </View>
         </View>
 
+        {/* CREATOR PARTNER PROGRAM (2026-11-09, moved to top 2026-12-12) -
+            was a collapsed row buried below the tabs and AI Coach, which
+            Nate couldn't find; now the first thing on the screen, always
+            expanded, so there's exactly one place to enter a code. */}
+        <ReferralCodeEntry token={token} mode="inline" />
+
         {/* === PROFILE, CARD === */}
         {!editing ? (
           /* VIEW, MODE */
@@ -1038,11 +1044,6 @@ export default function ProfileScreen({ token, refreshToken, plan, onLogout, onN
           <Text style={ps.navLabel}>AI Coach</Text>
           <Text style={ps.navArrow}>›</Text>
         </TouchableOpacity>
-        {/* CREATOR PARTNER PROGRAM (2026-11-09) - always available here,
-            not just at signup, so an Apple/Google first-time sign-in (which
-            never sets justSignedUp - see App.tsx's handleAppleSignIn/
-            handleGoogleSignIn) still has a way to enter a code. */}
-        <ReferralCodeEntry token={token} mode="inline" />
 
         {/* ── ACCOUNT, SECTION — always visible regardless of tab ── */}
         <View style={s.accountSection}>
