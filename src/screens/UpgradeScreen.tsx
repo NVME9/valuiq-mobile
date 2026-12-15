@@ -91,6 +91,35 @@ export const PLANS = [
     cta:"Become a Founder" },
 ];
 
+// PURCHASE TRAIL FIX (feat/paywall-visibility-props): shared helpers so
+// paywall_view, paywall_cta_tap, purchase_started, purchase_succeeded and
+// purchase_cancelled all log the same RevenueCat identifiers instead of
+// each event computing (or skipping) its own copy.
+function productIdForPlan(planId: string, billing: "monthly" | "annual"): string {
+  return (
+    planId === "titan" ? `com.valuiq.titan.${billing === "annual" ? "annual" : "monthly"}` :
+    planId === "pro" ? `com.valuiq.pro.${billing === "annual" ? "annual" : "monthly"}` :
+    planId === "seller" ? `com.valuiq.seller.${billing === "annual" ? "annual" : "monthly"}` :
+    planId === "lifetime" ? "com.valuiq.lifetime" : ""
+  );
+}
+
+function findPackage(offering: any, planId: string, wanted: string): any {
+  return offering?.availablePackages?.find((pk: any) => pk.product?.identifier === wanted)
+    || offering?.availablePackages?.find((pk: any) => (pk.product?.identifier || "").includes(planId));
+}
+
+// package.identifier (RC's own id for the package), the product id actually
+// requested, and product.priceString - the localized price Apple/Google
+// returned for that product, as opposed to our hardcoded PLANS copy above.
+function packageProps(pkg: any, fallbackProductId: string) {
+  return {
+    packageIdentifier: pkg?.identifier ?? null,
+    productId: pkg?.product?.identifier ?? fallbackProductId,
+    price: pkg?.product?.priceString ?? null,
+  };
+}
+
 interface PurchaseDebug {
   productId: string;
   offeringFound: boolean;
@@ -121,6 +150,11 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
   // is retrying (set-plan-iap pending/non-2xx) - never implies the charge
   // itself failed.
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  // PURCHASE TRAIL FIX (feat/paywall-visibility-props): the offering
+  // fetched once up front so paywall_view (and any CTA tap before a
+  // purchase attempt re-fetches its own copy) can report the real RC
+  // package/product/price instead of "unknown"/"—".
+  const [initialOffering, setInitialOffering] = useState<any>(null);
 
   // MEASUREMENT (2026-10-21, FIXED feat/paywall-visibility 2026-11-27) -
   // once per mount, ONE row, not one per purchasable tier. This used to
@@ -130,8 +164,19 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
   // `tiers` carries the same "which tiers were on screen" info as a single
   // array prop instead, so no measurement signal is lost.
   useEffect(() => {
-    const tiers = PLANS.filter(p => p.cta).map(p => p.id);
-    logEvent(token, "paywall_view", { tiers, source: source || "unknown" });
+    (async () => {
+      let offeringResult = await getOfferings();
+      if (!offeringResult.offering) offeringResult = await getOfferings();
+      setInitialOffering(offeringResult.offering);
+      const tiers = PLANS.filter(p => p.cta).map(p => p.id);
+      const packages = tiers.map((id) => {
+        const period = id === "lifetime" ? "one_time" : "monthly"; // initial billing toggle state
+        const wanted = productIdForPlan(id, "monthly");
+        const pkg = findPackage(offeringResult.offering, id, wanted);
+        return { tier: id, period, ...packageProps(pkg, wanted) };
+      });
+      logEvent(token, "paywall_view", { tiers, source: source || "unknown", packages });
+    })();
   }, []);
 
   const isPaid = plan !== "free";
@@ -162,12 +207,11 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
     if (!identityReady) return; // CTA is disabled for this too; belt-and-suspenders.
     setLoading(planId);
     setSyncNotice(null);
-    const wanted =
-      planId === "titan" ? `com.valuiq.titan.${(billing === "annual") ? "annual" : "monthly"}` :
-      planId === "pro" ? `com.valuiq.pro.${(billing === "annual") ? "annual" : "monthly"}` :
-      planId === "seller" ? `com.valuiq.seller.${(billing === "annual") ? "annual" : "monthly"}` :
-      planId === "lifetime" ? "com.valuiq.lifetime" : "";
-    logEvent(token, "purchase_started", { tier: planId, period: billing });
+    const wanted = productIdForPlan(planId, billing);
+    // Best-effort package info from the offering fetched at mount - the
+    // fresh re-fetch below (RETRY ONCE) hasn't happened yet at this point,
+    // so this can be a beat stale but is still real RC data, not "unknown".
+    logEvent(token, "purchase_started", { tier: planId, period: billing, ...packageProps(findPackage(initialOffering, planId, wanted), wanted) });
     // Tracked outside the try so the catch block's debug readout (a real
     // RevenueCat throw, e.g. mid-purchasePackage) still reports what was
     // actually found before the failure, not a bogus/NaN placeholder.
@@ -182,6 +226,7 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
       if (!offeringResult.offering) offeringResult = await getOfferings();
       offeringFound = !!offeringResult.offering;
       packageCount = offeringResult.offering?.availablePackages?.length ?? 0;
+      setInitialOffering(offeringResult.offering);
       if (!offeringResult.offering) {
         // ON-SCREEN READOUT, NOT JUST THE ALERT (item 5) - Nate debugs from
         // screenshots, not console logs; the Alert disappears the moment
@@ -194,11 +239,7 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
         setLoading(null); return;
       }
       const offering = offeringResult.offering;
-      const pkg = offering.availablePackages.find(
-        (pk: any) => pk.product?.identifier === wanted
-      ) || offering.availablePackages.find(
-        (pk: any) => (pk.product?.identifier || "").includes(planId)
-      );
+      const pkg = findPackage(offering, planId, wanted);
       if (!pkg) {
         setDebug({ productId: wanted, offeringFound: true, packageCount, errorCode: "no_matching_package" });
         logEvent(token, "purchase_failed", { tier: planId, errorCode: "no_matching_package" });
@@ -218,13 +259,18 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
       setSyncNotice(null);
       if (res.cancelled) {
         setDebug({ productId: wanted, offeringFound: true, packageCount, errorCode: null });
-        logEvent(token, "purchase_cancelled", { tier: planId });
+        // step: where the cancellation happened (payment sheet vs. some RC
+        // error code) - see purchasePackage's cancelStep in lib/purchases.
+        logEvent(token, "purchase_cancelled", {
+          tier: planId, period: billing, step: res.cancelStep || "unknown", errorCode: res.errorCode ?? null,
+          ...packageProps(pkg, wanted),
+        });
         setLoading(null); return;
       }
       const rcUserId = await getAppUserIdShort();
       if (res.syncStatus === "success" && res.plan && res.plan !== "free") {
         setDebug({ productId: wanted, offeringFound: true, packageCount, errorCode: null, syncAttempts: res.attempts, lastHttpStatus: res.lastHttpStatus, rcUserId });
-        logEvent(token, "purchase_succeeded", { tier: planId });
+        logEvent(token, "purchase_succeeded", { tier: planId, period: billing, ...packageProps(pkg, wanted) });
         Alert.alert("You're in!", "Your plan is now active. Enjoy ValuIQ!", [
           { text: "OK", onPress: () => onNavigate("dashboard") }
         ]);
@@ -417,7 +463,15 @@ export default function UpgradeScreen({ token, plan, userId, onNavigate, onBack,
               {p.cta && !cur && (
                 <TouchableOpacity
                   style={[s.cta, {backgroundColor: p.color, opacity: (loading===p.id || !identityReady) ? 0.7 : 1}]}
-                  onPress={() => { logEvent(token, "paywall_cta_tap", { tier: p.id, period: p.id === "lifetime" ? "one_time" : billing }); subscribe(priceId, p.id); }}
+                  onPress={() => {
+                    const tapPeriod = p.id === "lifetime" ? "one_time" : billing;
+                    const tapWanted = productIdForPlan(p.id, billing);
+                    logEvent(token, "paywall_cta_tap", {
+                      tier: p.id, period: tapPeriod,
+                      ...packageProps(findPackage(initialOffering, p.id, tapWanted), tapWanted),
+                    });
+                    subscribe(priceId, p.id);
+                  }}
                   disabled={!!loading || !identityReady}
                   activeOpacity={0.85}
                 >
