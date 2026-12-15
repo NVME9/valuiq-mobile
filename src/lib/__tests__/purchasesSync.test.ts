@@ -157,7 +157,7 @@ describe("syncPlanToBackend retry/backoff", () => {
   test("purchasePackage still returns {cancelled:true} on userCancelled without ever calling the backend", async () => {
     (Purchases.purchasePackage as jest.Mock).mockRejectedValueOnce({ userCancelled: true });
     const result = await purchasePackage("tok", { identifier: "pkg" } as any);
-    expect(result).toEqual({ plan: "free", cancelled: true });
+    expect(result).toEqual({ plan: "free", cancelled: true, cancelStep: "payment_sheet", errorCode: null });
     expect(mockFetch).not.toHaveBeenCalled();
   });
 

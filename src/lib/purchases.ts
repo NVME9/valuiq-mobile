@@ -197,6 +197,12 @@ export async function purchasePackage(
 ): Promise<{
   plan: string;
   cancelled?: boolean;
+  // PURCHASE TRAIL FIX: which step the cancellation happened at, for the
+  // purchase_cancelled event's `step` prop - RC's userCancelled error is
+  // always the native Apple payment sheet's own Cancel button, as opposed
+  // to some other RC error code getting treated as a cancel.
+  cancelStep?: string;
+  errorCode?: string | null;
   syncStatus?: SyncStatus;
   attempts?: number;
   lastHttpStatus?: number | null;
@@ -213,7 +219,14 @@ export async function purchasePackage(
       lastHttpStatus: outcome.lastHttpStatus,
     };
   } catch (e: any) {
-    if (e.userCancelled) return { plan: "free", cancelled: true };
+    if (e.userCancelled) {
+      return {
+        plan: "free",
+        cancelled: true,
+        cancelStep: "payment_sheet",
+        errorCode: e?.code != null ? String(e.code) : null,
+      };
+    }
     throw e;
   }
 }
