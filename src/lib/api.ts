@@ -332,6 +332,25 @@ export async function submitInviteCode(token: string, code: string): Promise<{ s
     return { success: false, error: "Network error" };
   }
 }
+// GIVEAWAY REDEEM CODE (2026-12-24): POST /api/redeem-code — see deal-ai-
+// pro's app/api/redeem-code/route.ts. Opposite shape from the creator
+// partner program below: THIS code's redeemer is the one who gets free
+// lifetime Pro (up to 100 redemptions total, enforced server-side). Tried
+// FIRST in ReferralCodeEntry.submit(), before the creator-code path, so
+// the one "have a code?" field in the app handles both without new UI.
+export async function redeemGiftCode(token: string, code: string): Promise<{ success: boolean; error?: string; plan?: string }> {
+  try {
+    const r = await fetch(`${API_BASE}/api/redeem-code`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, code }),
+    });
+    const d = await r.json().catch(() => ({}));
+    return { success: !!d?.success, error: d?.error, plan: d?.plan };
+  } catch {
+    return { success: false, error: "Network error" };
+  }
+}
 // CREATOR PARTNER PROGRAM (2026-11-09): POST /api/referral — see
 // deal-ai-pro's app/api/referral/route.ts for the full rule set (approved
 // codes only, self-referral rejected, never overwrites an existing

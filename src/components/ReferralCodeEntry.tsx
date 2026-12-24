@@ -24,7 +24,7 @@
 import React, { useState } from "react";
 import { View, Text, TextInput, TouchableOpacity, ActivityIndicator, StyleSheet } from "react-native";
 import { C } from "../lib/theme";
-import { submitReferralCode, submitCreatorReferral } from "../lib/api";
+import { submitReferralCode, submitCreatorReferral, redeemGiftCode } from "../lib/api";
 
 interface Props {
   token: string;
@@ -45,6 +45,18 @@ export default function ReferralCodeEntry({ token, mode, onDone }: Props) {
     const normalized = trimmed.toLowerCase().replace(/^@/, "");
     setState("submitting");
     setMessage("");
+
+    // GIVEAWAY CODE FIRST (2026-12-24): a giveaway code (e.g. "VALUIQGIFT100")
+    // grants the REDEEMER free lifetime Pro directly - opposite of the
+    // creator-code path below, which benefits the code's owner. Checked
+    // first since it's a 404/409 (not a network error) for anyone typing a
+    // creator handle instead, so falling through below is always safe.
+    const gift = await redeemGiftCode(token, normalized);
+    if (gift?.success) {
+      setState("success");
+      setMessage("🎉 Code redeemed — you've got lifetime Pro!");
+      return;
+    }
 
     const partner = await submitReferralCode(token, normalized);
     if (partner?.success) {
