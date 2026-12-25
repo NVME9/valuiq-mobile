@@ -428,6 +428,40 @@ describe("buildShareCardPayload - bgStyle/photoBorder/cutout", () => {
   });
 });
 
+// PHOTO ON/OFF (deal-ai-pro main@dc57bef: /api/share-card now accepts
+// noPhoto:true and renders a designed photo-less card) - ShareStudio.tsx
+// never sends a `photo` key alongside noPhoto:true; this builder's own
+// contract is just the boolean flag.
+describe("buildShareCardPayload - photoOn/noPhoto", () => {
+  test("photoOn omitted (or true): noPhoto is omitted entirely, not sent as false", () => {
+    const omitted = buildShareCardPayload({
+      variant: "scan", format: "story", itemName: "Lamp",
+      paidPrice: 10, heroSellPrice: 30, verdict: "SOLID", isEstimate: false,
+    });
+    expect(omitted.noPhoto).toBeUndefined();
+
+    const explicitTrue = buildShareCardPayload({
+      variant: "scan", format: "story", itemName: "Lamp",
+      paidPrice: 10, heroSellPrice: 30, verdict: "SOLID", isEstimate: false, photoOn: true,
+    });
+    expect(explicitTrue.noPhoto).toBeUndefined();
+  });
+
+  test("photoOn:false sends noPhoto:true, for both variants", () => {
+    const scan = buildShareCardPayload({
+      variant: "scan", format: "story", itemName: "Lamp",
+      paidPrice: 10, heroSellPrice: 30, verdict: "SOLID", isEstimate: false, photoOn: false,
+    });
+    expect(scan.noPhoto).toBe(true);
+
+    const win = buildShareCardPayload({
+      variant: "win", format: "story", itemName: "Lamp",
+      boughtPrice: 20, soldPrice: 65, profit: 45, photoOn: false,
+    });
+    expect(win.noPhoto).toBe(true);
+  });
+});
+
 describe("canShareWin - the 'no share on loss' rule", () => {
   test("a real profit can be shared", () => {
     expect(canShareWin(45)).toBe(true);

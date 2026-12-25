@@ -34,9 +34,9 @@ import { C } from "../lib/theme";
 import {
   FORMAT_SIZES, FORMAT_LABELS, StudioFormat, StudioConfidence, formatFileSize,
   HOOK_PRESETS, DEFAULT_HOOK, WIN_PROFIT_HOOK,
-  PhotoMode, DEFAULT_PHOTO_ADJUST,
+  PhotoMode, DEFAULT_PHOTO_ADJUST, DEFAULT_PHOTO_ON,
   ACCENT_SWATCHES, isValidAccentHex, pickSurpriseAccent,
-  BgStyle, BG_STYLES,
+  BgStyle, BG_STYLES, CAPTION_TAGLINE,
 } from "../lib/shareStudio";
 import {
   StudioTab, StudioControlsState, initialStudioControls,
@@ -45,7 +45,8 @@ import {
   setHidePrice as csSetHidePrice, setPhotoMode as csSetPhotoMode,
   setPhotoAdjust as csSetPhotoAdjust,
   setAccent as csSetAccent,
-  setCutout as csSetCutout, setPhotoBorder as csSetPhotoBorder, setBgStyle as csSetBgStyle,
+  setPhotoBorder as csSetPhotoBorder, setBgStyle as csSetBgStyle,
+  setPhotoOn as csSetPhotoOn,
   resetHookTab as csResetHookTab, resetPhotoTab as csResetPhotoTab,
   resetColorTab as csResetColorTab, resetMoreTab as csResetMoreTab,
   resetAllTabs as csResetAllTabs,
@@ -53,7 +54,7 @@ import {
 import { PHOTO_BOX } from "../lib/photoCrop";
 import PhotoCropScreen from "./PhotoCropScreen";
 import { buildShareCardPayload, buildShareVideoPayload, ShareCardTone, stampForHeroVerdict, toneForHeroVerdict } from "../lib/shareCardPayload";
-import { resolveSharePhoto, fetchShareCardPng, normalizePhotoOrientation, isRemoteShareUrl, describeSharePhoto, NormalizedPhoto } from "../lib/shareCardApi";
+import { resolveSharePhoto, fetchShareCardPng, normalizePhotoOrientation, isRemoteShareUrl, describeSharePhoto, NormalizedPhoto, SharePhoto } from "../lib/shareCardApi";
 import { fetchShareVideoMp4 } from "../lib/shareVideoApi";
 import { loadStudioPrefs, saveStudioPrefs, StudioPrefs } from "../lib/studioPrefs";
 import { logEvent } from "../lib/api";
@@ -64,13 +65,6 @@ import { HeroVerdict } from "../lib/outcomeTier";
 // this app's share code uses, so a missing module can't crash app launch.
 let Sharing: typeof import("expo-sharing") | null = null;
 try { Sharing = require("expo-sharing"); } catch { Sharing = null; }
-
-// CUT OUT (v8, item 4) - the control is hidden entirely while this is
-// false: the server's 501 cutout_unavailable gate, cutoutAvailable state,
-// and the "Coming soon" disabled-chip styling all stay in the code (still
-// reachable the instant this flips back to true), but no "Cut out" chip -
-// disabled or not - is ever shown to a real user.
-const FEATURE_CUTOUT = false;
 
 const { height: SCREEN_H } = Dimensions.get("window");
 // Preview is a FLEXIBLE box (flex:1, contain) with a floor of 38% of screen
@@ -97,7 +91,6 @@ const PREVIEW_SCALE = 0.5;
 const FINAL_SCALE = 1;
 
 const CUSTOM_HOOK_MAX = 40;
-const CAPTION_TAGLINE = "Search ValuIQ — free resale scanner · iOS + Android";
 
 const TABS: { key: StudioTab; label: string }[] = [
   { key: "hook", label: "Hook" },
@@ -190,33 +183,34 @@ export default function ShareStudio(props: ShareStudioProps) {
   } = props;
   const isWin = !!winData;
 
+  // PHOTO ON/OFF (deal-ai-pro main@dc57bef): true only when this row
+  // actually has a local photo or a resolvable remote one - a row with
+  // neither forces photoOn permanently off (the chip stays disabled) rather
+  // than ever letting the Studio try to resolve a photo that doesn't exist
+  // (the old "No photo available to share." dead end).
+  const hasPhoto = !!(photoBase64 || (photoUri && photoUri.trim().length > 0));
+
   const [controls, setControls] = useState<StudioControlsState>(() => initialStudioControls({
     hook: isWin ? (winData && winData.profit > 0 ? WIN_PROFIT_HOOK : null) : DEFAULT_HOOK,
     handleEnabled: false, handle: "", photoMode: DEFAULT_PHOTO_ADJUST.mode, accent: null,
+    photoOn: hasPhoto,
   }));
   const {
     format, activeTab, hook, handleEnabled, handle, hidePrice, photoMode, zoom, fx, fy, accent,
-    cutout, photoBorder, bgStyle,
+    photoBorder, bgStyle, photoOn,
   } = controls;
+  // The one value every photo-aware code path below (payload build, fetch,
+  // video) actually uses - the chip's own `photoOn` ANDed with whether a
+  // photo exists at all, so a stale `photoOn:true` left over from a
+  // different row (synchronous first paint, before the visible-effect reset
+  // below runs) can never send a photo this row doesn't have.
+  const photoEnabled = photoOn && hasPhoto;
 
   // The one default-hook value this screen's variant actually uses -
   // threaded into resetHookTab/resetAllTabs so Reset restores THIS variant's
   // own default (the win variant's profit-driven pitch, never the scan
   // variant's DEFAULT_HOOK) rather than a hardcoded constant.
   const defaultHookForVariant = isWin ? (winData && winData.profit > 0 ? WIN_PROFIT_HOOK : null) : DEFAULT_HOOK;
-
-  // CUTOUT AVAILABILITY (v7, item 3): the server can answer a cutout:true
-  // request with 501 {error:"cutout_unavailable"} (deal-ai-pro's
-  // app/api/share-card/route.ts - the feature isn't shippable yet, see that
-  // route's own comment). Once a request comes back that way, the control
-  // disables itself with a "Coming soon" hint rather than letting the user
-  // keep re-triggering a request that can never succeed.
-  const [cutoutAvailable, setCutoutAvailable] = useState(true);
-  // Shown once a cutout:true render has been in flight for >3s - a real
-  // background-removal pass is slower than a normal card render, so the
-  // plain "render Nms" readout alone would read as hung rather than working.
-  const [cuttingOut, setCuttingOut] = useState(false);
-  const cutoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Ephemeral inline-editor UI state only - not part of the persisted/
   // testable controls state above.
@@ -323,6 +317,7 @@ export default function ShareStudio(props: ShareStudioProps) {
     setControls(initialStudioControls({
       hook: isWin ? (winData && winData.profit > 0 ? WIN_PROFIT_HOOK : null) : DEFAULT_HOOK,
       handleEnabled: false, handle: "", photoMode: DEFAULT_PHOTO_ADJUST.mode, accent: null,
+      photoOn: hasPhoto,
     }));
     loadStudioPrefs(displayName, inviteLink).then((p) => {
       setControls((prev) => ({
@@ -335,6 +330,9 @@ export default function ShareStudio(props: ShareStudioProps) {
         // decision than a fresh-scan share's.
         hook: isWin ? prev.hook : p.hook,
         photoMode: p.photoMode ?? DEFAULT_PHOTO_ADJUST.mode,
+        // A row with no photo at all stays off regardless of the persisted
+        // preference - there's nothing to turn on.
+        photoOn: hasPhoto ? (p.photoOn ?? DEFAULT_PHOTO_ON) : false,
         // accent is NEVER restored from prefs (v5, founder device bug) -
         // every open starts at Auto regardless of what StudioPrefs loads,
         // which no longer even carries an accent field - see studioPrefs.ts.
@@ -354,14 +352,6 @@ export default function ShareStudio(props: ShareStudioProps) {
     setVideoState("idle");
     setVideoError(null);
     setCropOpen(false);
-    // Cutout availability/progress are session-scoped, same as every other
-    // v7 control (see initialStudioControls's own comment) - a fresh open
-    // re-probes rather than carrying forward a 501 learned on a PREVIOUS
-    // scan's render (the server's own gate is unconditional today, but
-    // nothing about this screen should assume that forever).
-    setCutoutAvailable(true);
-    setCuttingOut(false);
-    if (cutoutTimerRef.current) clearTimeout(cutoutTimerRef.current);
     // First paint shows a spinner on a dark box immediately - the debounced
     // fetch below doesn't fire for another 350ms, but there's never a gap
     // where this screen shows nothing at all.
@@ -379,7 +369,7 @@ export default function ShareStudio(props: ShareStudioProps) {
   // does not call this at all, so a picked swatch only ever lives in this
   // screen's own React state for the current open.
   function persistPrefs(next: Partial<StudioPrefs>) {
-    const merged = { handleEnabled, handle, hook, photoMode, ...next };
+    const merged = { handleEnabled, handle, hook, photoMode, photoOn, ...next };
     saveStudioPrefs(merged);
   }
 
@@ -394,21 +384,32 @@ export default function ShareStudio(props: ShareStudioProps) {
     setLoading(true);
     setFetchError(null);
 
-    // Downscale happens here too (expo-image-manipulator, async) - a stale
-    // request can still be superseded while this is in flight, same as the
-    // network fetch below.
-    const resolved = await resolveSharePhoto(photoBase64, photoUri ?? null, effectiveNormalizedPhoto);
-    if (isOwner) {
-      setPayloadDebug(describeSharePhoto(resolved));
-      setPayloadDims(!("error" in resolved) && resolved.width != null && resolved.height != null ? { w: resolved.width, h: resolved.height } : null);
-    }
-    if (seq !== requestSeqRef.current) return null; // superseded while resolving the photo
+    // PHOTO OFF (chip off, or no photo on this row at all) - never calls
+    // resolveSharePhoto at all, so the old "No photo available to share."
+    // error can't happen; the server gets noPhoto:true and no `photo` key,
+    // and renders its own designed photo-less card.
+    let resolvedPhoto: SharePhoto | null = null;
+    if (photoEnabled) {
+      // Downscale happens here too (expo-image-manipulator, async) - a
+      // stale request can still be superseded while this is in flight, same
+      // as the network fetch below.
+      const resolved = await resolveSharePhoto(photoBase64, photoUri ?? null, effectiveNormalizedPhoto);
+      if (isOwner) {
+        setPayloadDebug(describeSharePhoto(resolved));
+        setPayloadDims(!("error" in resolved) && resolved.width != null && resolved.height != null ? { w: resolved.width, h: resolved.height } : null);
+      }
+      if (seq !== requestSeqRef.current) return null; // superseded while resolving the photo
 
-    if ("error" in resolved) {
-      setLoading(false);
-      setRenderStatus("failed");
-      setFetchError({ ms: 0, message: resolved.error });
-      return null;
+      if ("error" in resolved) {
+        setLoading(false);
+        setRenderStatus("failed");
+        setFetchError({ ms: 0, message: resolved.error });
+        return null;
+      }
+      resolvedPhoto = resolved.photo;
+    } else if (isOwner) {
+      setPayloadDebug("none (photo off)");
+      setPayloadDims(null);
     }
 
     const controller = new AbortController();
@@ -416,20 +417,12 @@ export default function ShareStudio(props: ShareStudioProps) {
 
     const effectiveHandle = handleEnabled ? handle : null;
     const photoAdjust = { mode: photoMode, zoom, fx, fy };
-    // CUTOUT PROGRESS (v7, item 3): a cutout:true render can take noticeably
-    // longer than a normal one - this timer only ever shows "Cutting out…"
-    // once the request has actually been in flight for >3s, never on a
-    // normal fast render. Cleared in every exit path below.
-    if (cutoutTimerRef.current) clearTimeout(cutoutTimerRef.current);
-    if (cutout && cutoutAvailable) {
-      cutoutTimerRef.current = setTimeout(() => { if (seq === requestSeqRef.current) setCuttingOut(true); }, 3000);
-    }
     const base = isWin
       ? buildShareCardPayload({
           variant: "win", format, itemName,
           boughtPrice: winData!.boughtPrice, soldPrice: winData!.soldPrice, profit: winData!.profit,
           hook, handle: effectiveHandle, hidePrice, accent, photoAdjust,
-          bgStyle, photoBorder, cutout: cutout && cutoutAvailable,
+          bgStyle, photoBorder, photoOn: photoEnabled,
         })
       : buildShareCardPayload({
           variant: "scan", format, itemName,
@@ -437,12 +430,13 @@ export default function ShareStudio(props: ShareStudioProps) {
           verdict: heroVerdict ?? null, toneOverride,
           isEstimate: profitConfidence === "estimate",
           hook, handle: effectiveHandle, hidePrice, accent, photoAdjust,
-          bgStyle, photoBorder, cutout: cutout && cutoutAvailable,
+          bgStyle, photoBorder, photoOn: photoEnabled,
         });
 
-    const result = await fetchShareCardPng({ ...base, photo: resolved.photo, scale: requestedScale }, token, controller.signal);
-    if (cutoutTimerRef.current) clearTimeout(cutoutTimerRef.current);
-    setCuttingOut(false);
+    const result = await fetchShareCardPng(
+      resolvedPhoto ? { ...base, photo: resolvedPhoto, scale: requestedScale } : { ...base, scale: requestedScale },
+      token, controller.signal
+    );
     if (seq !== requestSeqRef.current) return null; // superseded by a newer request
     setLoading(false);
     setRenderMs(result.ms);
@@ -452,17 +446,6 @@ export default function ShareStudio(props: ShareStudioProps) {
       setFetchError(null);
       if (isOwner) setDebugBytes(result.size ?? null);
       return result.uri;
-    } else if (result.errorCode === "cutout_unavailable") {
-      // DISABLE, DON'T CRASH, DON'T ERROR-BOX (v7, item 3): the server's
-      // cutout gate is unconditional today (deal-ai-pro's
-      // app/api/share-card/route.ts:91's `if (cutout)` check, before any
-      // photo work) - so this flips the control off and lets the already-
-      // wired debounced-fetch effect (cutout is one of its deps) re-request
-      // the SAME render without cutout, rather than leaving the user stuck
-      // on a red error box for a toggle that was never going to work.
-      setCutoutAvailable(false);
-      setControls((prev) => csSetCutout(prev, false));
-      return null;
     } else if (result.stage !== "aborted") {
       setRenderStatus("failed");
       setFetchError({
@@ -501,7 +484,7 @@ export default function ShareStudio(props: ShareStudioProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     visible, format, hook, handleEnabled, handle, hidePrice, photoMode, zoom, fx, fy, accent,
-    cutout, photoBorder, bgStyle, cutoutAvailable,
+    photoBorder, bgStyle, photoOn, hasPhoto,
     scanId, itemName, photoBase64, photoUri, normalizedPhoto, paidPrice, sellPrice, profitConfidence,
     heroVerdict, toneOverride, winData,
   ]);
@@ -585,15 +568,22 @@ export default function ShareStudio(props: ShareStudioProps) {
     chooseAccent(pickSurpriseAccent(accent));
   }
 
-  // v7 Photo tab - Cut out/Border/Background. SESSION-ONLY, same as accent -
-  // never persisted (see initialStudioControls's own comment).
-  function toggleCutout() {
-    if (!cutoutAvailable) return; // disabled - see the 501 handling in runFetch
-    setControls((prev) => csSetCutout(prev, !prev.cutout));
-  }
-
+  // v7 Photo tab - Border/Background. SESSION-ONLY, same as accent - never
+  // persisted (see initialStudioControls's own comment).
   function togglePhotoBorder() {
     setControls((prev) => csSetPhotoBorder(prev, !prev.photoBorder));
+  }
+
+  // PHOTO ON/OFF - disabled outright when this row has no photo at all (see
+  // hasPhoto above); otherwise a real content choice, persisted like
+  // hook/handle/photoMode.
+  function togglePhotoOn() {
+    if (!hasPhoto) return;
+    setControls((prev) => {
+      const next = !prev.photoOn;
+      persistPrefs({ photoOn: next });
+      return csSetPhotoOn(prev, next);
+    });
   }
 
   function chooseBgStyle(style: BgStyle) {
@@ -612,8 +602,9 @@ export default function ShareStudio(props: ShareStudioProps) {
   }
 
   function resetPhotoTab() {
-    setControls((prev) => csResetPhotoTab(prev));
-    persistPrefs({ photoMode: "whole" });
+    const nextPhotoOn = hasPhoto ? DEFAULT_PHOTO_ON : false;
+    setControls((prev) => ({ ...csResetPhotoTab(prev), photoOn: nextPhotoOn }));
+    persistPrefs({ photoMode: "whole", photoOn: nextPhotoOn });
     setCropOpen(false);
   }
 
@@ -630,24 +621,30 @@ export default function ShareStudio(props: ShareStudioProps) {
   }
 
   function resetAll() {
-    setControls((prev) => csResetAllTabs(prev, defaultHookForVariant));
+    const nextPhotoOn = hasPhoto ? DEFAULT_PHOTO_ON : false;
+    setControls((prev) => ({ ...csResetAllTabs(prev, defaultHookForVariant), photoOn: nextPhotoOn }));
     setCustomHookOpen(false);
     setHandleEditOpen(false);
     setHexOpen(false);
     setHexError(false);
     setCropOpen(false);
-    persistPrefs({ hook: defaultHookForVariant, photoMode: "whole", handleEnabled: false });
+    persistPrefs({ hook: defaultHookForVariant, photoMode: "whole", handleEnabled: false, photoOn: nextPhotoOn });
+  }
+
+  // Invite-friends growth loop: appended as its own line whenever a real
+  // link resolved (never fabricated) - "both get bonus scans" is the same
+  // pitch the result-screen nudge and the web /invite/<code> landing page
+  // use, so the three surfaces read as one consistent offer. Shared by the
+  // "Copy caption" button AND the automatic post-share copy below, so the
+  // two can never drift into showing different text.
+  function buildCaptionText(): string {
+    const tagline = inviteLink ? `${CAPTION_TAGLINE}\n\nInvite a friend, you both get 5 bonus scans: ${inviteLink}` : CAPTION_TAGLINE;
+    return hook ? `${hook}\n\n${tagline}` : tagline;
   }
 
   async function copyCaption() {
-    // Invite-friends growth loop: appended as its own line whenever a real
-    // link resolved (never fabricated) - "both get bonus scans" is the
-    // same pitch the result-screen nudge and the web /invite/<code> landing
-    // page use, so the three surfaces read as one consistent offer.
-    const tagline = inviteLink ? `${CAPTION_TAGLINE}\n\nInvite a friend, you both get 5 bonus scans: ${inviteLink}` : CAPTION_TAGLINE;
-    const text = hook ? `${hook}\n\n${tagline}` : tagline;
     try {
-      await Clipboard.setStringAsync(text);
+      await Clipboard.setStringAsync(buildCaptionText());
       setCopied(true);
       setTimeout(() => setCopied(false), 1400);
     } catch {}
@@ -673,7 +670,14 @@ export default function ShareStudio(props: ShareStudioProps) {
         return;
       }
       await Sharing.shareAsync(finalUri, { mimeType: "image/png", dialogTitle: "Share your ValuIQ find" });
-      setShareStatus({ kind: "ok", text: "Opened the share sheet — use \"Save Image\" there to save it." });
+      // AUTO-COPY CAPTION: once the share sheet has closed, the caption
+      // (hook + buyer-framed tagline + invite link when available) is on
+      // the clipboard automatically - the whole point of the image is to
+      // go INTO a post that still needs caption text, so this saves the
+      // separate "Copy caption" tap for the common path. That button stays
+      // for anyone who wants to re-copy or copy before sharing.
+      try { await Clipboard.setStringAsync(buildCaptionText()); } catch {}
+      setShareStatus({ kind: "ok", text: "Caption copied. Paste it with your card." });
       logEvent(token, "share_studio_shared", { scanId, format, isWin }).catch(() => {});
     } catch {
       setShareStatus({ kind: "fail", text: "Couldn't open the share sheet. Try again." });
@@ -690,6 +694,16 @@ export default function ShareStudio(props: ShareStudioProps) {
   // preview already on screen.
   async function makeVideo() {
     if (videoState === "making" || format !== "story") return;
+    // UNLIKE THE IMAGE CARD, share-video has no photo-less render (deal-
+    // ai-pro main@dc57bef only taught /api/share-card about noPhoto, not
+    // /api/share-video) - so this never even attempts the request when the
+    // Photo chip is off or this row has no photo, same gate the button's
+    // own `disabled` below applies.
+    if (!photoEnabled) {
+      setVideoState("failed");
+      setVideoError({ ms: 0, message: "Turn Photo on to make a video." });
+      return;
+    }
     setVideoState("making");
     setVideoError(null);
     try {
@@ -706,7 +720,7 @@ export default function ShareStudio(props: ShareStudioProps) {
             variant: "win", format, itemName,
             boughtPrice: winData!.boughtPrice, soldPrice: winData!.soldPrice, profit: winData!.profit,
             hook, handle: effectiveHandle, hidePrice, accent, photoAdjust,
-            bgStyle, photoBorder, cutout: cutout && cutoutAvailable,
+            bgStyle, photoBorder,
           })
         : buildShareVideoPayload({
             variant: "scan", format, itemName,
@@ -714,7 +728,7 @@ export default function ShareStudio(props: ShareStudioProps) {
             verdict: heroVerdict ?? null, toneOverride,
             isEstimate: profitConfidence === "estimate",
             hook, handle: effectiveHandle, hidePrice, accent, photoAdjust,
-            bgStyle, photoBorder, cutout: cutout && cutoutAvailable,
+            bgStyle, photoBorder,
           });
       const controller = new AbortController();
       const result = await fetchShareVideoMp4({ ...base, photo: resolved.photo }, token, controller.signal);
@@ -807,13 +821,6 @@ export default function ShareStudio(props: ShareStudioProps) {
             <>
               <PreviewShimmer />
               <ActivityIndicator style={st.previewSpinner} color={C.green} size="large" />
-              {/* CUTOUT PROGRESS (v7, item 3) - only once a cutout:true
-                  render has been in flight for >3s (see runFetch's timer) -
-                  a plain spinner alone reads as hung for the slower pass a
-                  real background-removal render takes. */}
-              {cuttingOut ? (
-                <Text style={st.cuttingOutText}>Cutting out…</Text>
-              ) : null}
             </>
           ) : null}
           {fetchError ? (
@@ -919,6 +926,21 @@ export default function ShareStudio(props: ShareStudioProps) {
 
           {activeTab === "photo" ? (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.rowScrollContent}>
+              {/* PHOTO ON/OFF (deal-ai-pro main@dc57bef) - OFF (or disabled
+                  entirely when this row has no photo) sends noPhoto:true and
+                  no `photo` key; the server renders its own designed
+                  photo-less card instead of the old dead-end "No photo
+                  available to share." error. */}
+              <TouchableOpacity
+                style={[st.chip, photoOn && hasPhoto && st.chipActive, !hasPhoto && st.chipDisabled]}
+                onPress={togglePhotoOn}
+                disabled={!hasPhoto}
+              >
+                <Text style={[st.chipText, photoOn && hasPhoto && st.chipTextActive, !hasPhoto && st.chipDisabledText]} numberOfLines={1} maxFontSizeMultiplier={CONTROL_FONT_SCALE}>
+                  {hasPhoto ? "Photo" : "Photo · none on this item"}
+                </Text>
+              </TouchableOpacity>
+              <View style={st.chipGroupDivider} />
               {(["whole", "fill"] as PhotoMode[]).map((m) => (
                 <TouchableOpacity key={m} style={[st.chip, photoMode === m && st.chipActive]} onPress={() => choosePhotoMode(m)}>
                   <Text style={[st.chipText, photoMode === m && st.chipTextActive]} numberOfLines={1} maxFontSizeMultiplier={CONTROL_FONT_SCALE}>
@@ -935,23 +957,6 @@ export default function ShareStudio(props: ShareStudioProps) {
                   <Text style={[st.chipText, st.chipTextActive]} numberOfLines={1} maxFontSizeMultiplier={CONTROL_FONT_SCALE}>Adjust</Text>
                 </TouchableOpacity>
               ) : null}
-              {/* CUT OUT (v8, item 4) - hidden entirely behind FEATURE_CUTOUT
-                  (module scope, top of file). The 501 cutout_unavailable
-                  handling in runFetch and the "Coming soon" disabled chip
-                  styling both still exist below, unused while this is
-                  false, so flipping the flag is the only step needed once
-                  the feature actually ships. */}
-              {FEATURE_CUTOUT ? (
-                <TouchableOpacity
-                  style={[st.chip, cutout && cutoutAvailable && st.chipActive, !cutoutAvailable && st.chipDisabled]}
-                  onPress={toggleCutout}
-                  disabled={!cutoutAvailable}
-                >
-                  <Text style={[st.chipText, cutout && cutoutAvailable && st.chipTextActive, !cutoutAvailable && st.chipDisabledText]} numberOfLines={1} maxFontSizeMultiplier={CONTROL_FONT_SCALE}>
-                    {cutoutAvailable ? "Cut out" : "Cut out · Coming soon"}
-                  </Text>
-                </TouchableOpacity>
-              ) : null}
               <TouchableOpacity style={[st.chip, photoBorder && st.chipActive]} onPress={togglePhotoBorder}>
                 <Text style={[st.chipText, photoBorder && st.chipTextActive]} numberOfLines={1} maxFontSizeMultiplier={CONTROL_FONT_SCALE}>Border</Text>
               </TouchableOpacity>
@@ -966,8 +971,8 @@ export default function ShareStudio(props: ShareStudioProps) {
                   </Text>
                 </TouchableOpacity>
               ))}
-              {/* RESET (v7, item 1) - Whole, no crop, no cutout, border on,
-                  blur background. */}
+              {/* RESET (v7, item 1) - Whole, no crop, border on, blur
+                  background, photo on (when this row has one). */}
               <TouchableOpacity style={st.resetChip} onPress={resetPhotoTab}>
                 <Text style={st.resetChipText} numberOfLines={1} maxFontSizeMultiplier={CONTROL_FONT_SCALE}>Reset</Text>
               </TouchableOpacity>
@@ -1145,9 +1150,9 @@ export default function ShareStudio(props: ShareStudioProps) {
               ) : <Text style={st.shareBtnText} numberOfLines={1} maxFontSizeMultiplier={CONTROL_FONT_SCALE}>Share</Text>}
             </TouchableOpacity>
             <TouchableOpacity
-              style={[st.videoBtn, (format !== "story" || videoState === "making") && st.videoBtnDisabled]}
+              style={[st.videoBtn, (format !== "story" || videoState === "making" || !photoEnabled) && st.videoBtnDisabled]}
               onPress={makeVideo}
-              disabled={format !== "story" || videoState === "making"}
+              disabled={format !== "story" || videoState === "making" || !photoEnabled}
               activeOpacity={0.85}
             >
               {videoState === "making" ? (
@@ -1160,6 +1165,8 @@ export default function ShareStudio(props: ShareStudioProps) {
           </View>
           {format !== "story" ? (
             <Text style={st.videoHint} maxFontSizeMultiplier={CONTROL_FONT_SCALE}>Video is Story only</Text>
+          ) : !photoEnabled ? (
+            <Text style={st.videoHint} maxFontSizeMultiplier={CONTROL_FONT_SCALE}>Video needs a photo - turn Photo on</Text>
           ) : null}
         </View>
 
@@ -1224,9 +1231,6 @@ const st = StyleSheet.create({
   previewPlaceholder: { width: "100%", height: "100%", borderRadius: 12, backgroundColor: C.surfaceHigh },
   previewSpinner: { position: "absolute" },
   previewShimmer: { position: "absolute", top: 8, left: PREVIEW_PAD_H + 8, right: PREVIEW_PAD_H + 8, height: 3, borderRadius: 2, backgroundColor: C.green },
-  // CUTOUT PROGRESS (v7, item 3) - only shown once a cutout render has run
-  // past the 3s threshold (see runFetch's timer).
-  cuttingOutText: { position: "absolute", bottom: 14, color: C.green, fontSize: 13, fontWeight: "800" },
   errorBox: { position: "absolute", left: 16, right: 16, bottom: 10, backgroundColor: C.surface, borderWidth: 1, borderColor: C.red + "50", borderRadius: 12, padding: 14 },
   errorTitle: { color: C.red, fontSize: 14, fontWeight: "800", marginBottom: 4 },
   errorDetail: { color: C.text3, fontSize: 11, fontFamily: "monospace" as any, marginBottom: 4 },
@@ -1263,9 +1267,7 @@ const st = StyleSheet.create({
   chipActive: { backgroundColor: C.green, borderColor: C.green },
   chipText: { color: C.text2, fontSize: 13, fontWeight: "700" },
   chipTextActive: { color: C.greenDark, fontWeight: "900" },
-  // DISABLED (v7, item 3) - Cut out once the server's answered 501
-  // cutout_unavailable - never tappable again this session, with a
-  // "Coming soon" hint right on the chip itself.
+  // DISABLED - used by the Photo chip when this row has no photo at all.
   chipDisabled: { opacity: 0.45 },
   chipDisabledText: { color: C.text4 },
   // RESET PILL (v7, item 1) - one per tab's content row, deliberately a

@@ -6,7 +6,7 @@
 // checkItemCard.ts/profitBanner.ts. No React, no network, no file I/O.
 import {
   StudioFormat, PhotoMode, DEFAULT_PHOTO_ADJUST, clampZoom, clampFocus,
-  BgStyle, DEFAULT_BG_STYLE, DEFAULT_CUTOUT, DEFAULT_PHOTO_BORDER,
+  BgStyle, DEFAULT_BG_STYLE, DEFAULT_CUTOUT, DEFAULT_PHOTO_BORDER, DEFAULT_PHOTO_ON,
 } from "./shareStudio";
 
 export type StudioTab = "hook" | "photo" | "color" | "more";
@@ -26,6 +26,10 @@ export interface StudioControlsState {
   photoBorder: boolean;
   bgStyle: BgStyle;
   accent: string | null;
+  // PHOTO ON/OFF - see shareStudio.ts's DEFAULT_PHOTO_ON. Persisted (unlike
+  // cutout/photoBorder/bgStyle above) since it's a real content choice, not
+  // a session-only look tweak.
+  photoOn: boolean;
 }
 
 export interface InitialControlsInput {
@@ -34,6 +38,9 @@ export interface InitialControlsInput {
   handle: string;
   photoMode: PhotoMode;
   accent: string | null;
+  // Defaults to DEFAULT_PHOTO_ON when omitted - callers with no photo at
+  // all (or a user who turned it off and had that persisted) pass false.
+  photoOn?: boolean;
 }
 
 // Every fresh Studio open (or reopen with a different scan) starts back at
@@ -60,6 +67,7 @@ export function initialStudioControls(opts: InitialControlsInput): StudioControl
     photoBorder: DEFAULT_PHOTO_BORDER,
     bgStyle: DEFAULT_BG_STYLE,
     accent: opts.accent,
+    photoOn: opts.photoOn ?? DEFAULT_PHOTO_ON,
   };
 }
 
@@ -141,6 +149,10 @@ export function setBgStyle(state: StudioControlsState, bgStyle: BgStyle): Studio
   return { ...state, bgStyle };
 }
 
+export function setPhotoOn(state: StudioControlsState, photoOn: boolean): StudioControlsState {
+  return { ...state, photoOn };
+}
+
 // PER-TAB RESET (v7, founder device finding #1: "every option needs a
 // reset"). Each function touches ONLY the fields its own tab's content row
 // shows - never a sibling tab's state - same independence guarantee
@@ -162,6 +174,7 @@ export function resetPhotoTab(state: StudioControlsState): StudioControlsState {
     cutout: DEFAULT_CUTOUT,
     photoBorder: DEFAULT_PHOTO_BORDER,
     bgStyle: DEFAULT_BG_STYLE,
+    photoOn: DEFAULT_PHOTO_ON,
   };
 }
 

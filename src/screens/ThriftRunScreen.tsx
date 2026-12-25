@@ -357,12 +357,14 @@ export default function ThriftRunScreen({ token, plan, scansLeft, setScansLeft, 
       <ScrollView contentContainerStyle={{ padding:20, paddingBottom:60 }} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         <View style={{flexDirection:"row",justifyContent:"space-between",alignItems:"center",marginBottom:4}}>
           <Text style={s.h1}>Run Complete 🏁</Text>
+          {/* BUYER-FRAMED (replaces "BUY finds"/"Profit found" copy): leads
+              with what a buyer would want to know (what was checked before
+              buying, what it was actually worth), never the app's own
+              internal verdict label. */}
           <ShareButton compact
             message={
-              "🛍️ Thrift Run via ValuIQ\n\n" +
-              items.length + " scanned · " + buyItems.length + " BUY finds\n" +
-              "Profit found: $" + Math.round(totalProfit) + "\n\n" +
-              buyItems.slice(0,5).map(x => "• " + (x.name||"Item") + ": $" + Math.round(x.profit||0)).join("\n") +
+              "🛍️ " + items.length + " item" + (items.length === 1 ? "" : "s") + " checked before buying — via ValuIQ\n\n" +
+              buyItems.slice(0,5).map(x => "• " + (x.name||"Item") + (x.profit ? " — worth $" + Math.round(x.profit) + " more than paid, after fees" : "")).join("\n") +
               "\n\ngetvaluiq.com"
             }
           />

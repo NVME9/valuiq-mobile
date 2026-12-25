@@ -610,8 +610,17 @@ export default function SpecialtyScreen({ token, onNavigate, onBack, navData }: 
             its one reason in the hero above. */}
         {!isSkip && (
           <>
+            {/* BUYER-FRAMED (replaces "appraisal"/"Sell price: See app"
+                copy): leads with the item and the verdict, then the real
+                profit after fees when there is one (the line is omitted
+                entirely otherwise, never a fake/placeholder price), no
+                eBay mention, no asking-price talk. */}
             <ShareButton compact
-              message={selectedCat.label + " appraisal via ValuIQ\n\n" + (result.identification || selectedCat.label) + "\nSell price: $" + (result.sellPrice || "See app") + "\n\ngetvaluiq.com"}
+              message={
+                (result.identification || selectedCat.label) + " — " + heroOutcome.label + ", via ValuIQ" +
+                (heroProfit > 0 ? "\n+$" + Math.round(heroProfit) + " after fees" : "") +
+                "\n\ngetvaluiq.com"
+              }
             />
 
             {/* HONESTY SWEEP (2026-09-18): same fix as ScannerScreen.tsx -

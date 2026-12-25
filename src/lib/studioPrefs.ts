@@ -5,7 +5,7 @@
 // it?" is the product's default pitch. look/format/crop prefs are gone
 // along with the on-device card drawing they used to configure.
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { DEFAULT_HOOK, DEFAULT_PHOTO_MODE, PhotoMode } from "./shareStudio";
+import { DEFAULT_HOOK, DEFAULT_PHOTO_MODE, DEFAULT_PHOTO_ON, PhotoMode } from "./shareStudio";
 
 export interface StudioPrefs {
   handleEnabled: boolean; // must be explicitly turned on - a saved handle string alone never shows it
@@ -16,6 +16,11 @@ export interface StudioPrefs {
   // DEFAULT_PHOTO_MODE, same "missing key = fresh-install default" rule
   // `hook` already follows above.
   photoMode?: PhotoMode;
+  // PHOTO ON/OFF (optional - older saved blobs predate this field, absence
+  // means DEFAULT_PHOTO_ON, same convention as photoMode above). A row with
+  // no photo at all always opens off regardless of this saved value - see
+  // ShareStudio.tsx's own hasPhoto gating.
+  photoOn?: boolean;
   // ACCENT IS DELIBERATELY NEVER PERSISTED (v5, founder device bug): a lime
   // swatch picked in an earlier session used to be restored on the next
   // open and silently override the verdict color - a PASS/red card could
@@ -70,6 +75,7 @@ export async function loadStudioPrefs(fallbackDisplayName?: string | null, fallb
         handle: typeof parsed?.handle === "string" ? parsed.handle : defaultHandle(fallbackDisplayName, fallbackInviteLink),
         hook: hasHook ? (typeof parsed.hook === "string" ? parsed.hook : null) : DEFAULT_HOOK,
         photoMode: parsed?.photoMode === "fill" ? "fill" : DEFAULT_PHOTO_MODE,
+        photoOn: typeof parsed?.photoOn === "boolean" ? parsed.photoOn : DEFAULT_PHOTO_ON,
         // `parsed.accent` is intentionally never read, even when a legacy
         // saved blob still carries one - see this file's header comment.
       };
@@ -80,6 +86,7 @@ export async function loadStudioPrefs(fallbackDisplayName?: string | null, fallb
     handle: defaultHandle(fallbackDisplayName, fallbackInviteLink),
     hook: DEFAULT_HOOK,
     photoMode: DEFAULT_PHOTO_MODE,
+    photoOn: DEFAULT_PHOTO_ON,
   };
 }
 

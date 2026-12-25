@@ -174,6 +174,15 @@ export interface ShareCardPayload {
   bgStyle?: BgStyle;
   photoBorder?: boolean;
   cutout: boolean;
+  // PHOTO ON/OFF (deal-ai-pro main@dc57bef: /api/share-card now accepts
+  // noPhoto:true and renders a designed photo-less card). Omitted entirely
+  // when a photo IS being sent (the common case) - only ever present, and
+  // only ever `true`, when the caller turned the Photo chip off or the row
+  // has no photo at all. `photo` itself is never part of this payload type
+  // (it's appended alongside it at the fetch call site - see
+  // shareCardApi.ts's fetchShareCardPng) and must be omitted by the caller
+  // whenever noPhoto is sent.
+  noPhoto?: boolean;
 }
 
 interface ControlsInput {
@@ -187,6 +196,9 @@ interface ControlsInput {
   bgStyle?: BgStyle | null; // null/undefined = let the server pick its own default ('blur')
   photoBorder?: boolean | null; // null/undefined = let the server pick its own default (accent-driven)
   cutout?: boolean; // always sent - see ShareCardPayload.cutout's own comment
+  // Defaults to true (a photo IS being sent) when omitted - pass false for
+  // the Photo chip off / no-photo-available case, see ShareCardPayload.noPhoto.
+  photoOn?: boolean;
 }
 
 export interface BuildScanCardInput extends ControlsInput {
@@ -222,6 +234,7 @@ export function buildShareCardPayload(input: BuildShareCardInput): ShareCardPayl
   const bgStyle = input.bgStyle ?? undefined;
   const photoBorder = input.photoBorder ?? undefined;
   const cutout = !!input.cutout;
+  const noPhoto = input.photoOn === false;
 
   if (input.variant === "win") {
     // A sale can be logged at a profit, a loss, or dead even - the sign of
@@ -255,6 +268,7 @@ export function buildShareCardPayload(input: BuildShareCardInput): ShareCardPayl
       ...(accent ? { accent } : {}),
       ...(bgStyle ? { bgStyle } : {}),
       ...(photoBorder != null ? { photoBorder } : {}),
+      ...(noPhoto ? { noPhoto: true } : {}),
     };
   }
 
@@ -303,6 +317,7 @@ export function buildShareCardPayload(input: BuildShareCardInput): ShareCardPayl
     ...(accent ? { accent } : {}),
     ...(bgStyle ? { bgStyle } : {}),
     ...(photoBorder != null ? { photoBorder } : {}),
+    ...(noPhoto ? { noPhoto: true } : {}),
   };
 }
 

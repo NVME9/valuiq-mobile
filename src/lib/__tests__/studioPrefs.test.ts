@@ -5,7 +5,7 @@
 // "None" choice (hook: null) must be remembered as null, not re-defaulted.
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { loadStudioPrefs, saveStudioPrefs } from "../studioPrefs";
-import { DEFAULT_HOOK } from "../shareStudio";
+import { DEFAULT_HOOK, DEFAULT_PHOTO_ON } from "../shareStudio";
 
 describe("loadStudioPrefs", () => {
   beforeEach(async () => {
@@ -39,6 +39,21 @@ describe("loadStudioPrefs", () => {
     await saveStudioPrefs({ handleEnabled: false, handle: "", hook: "Pass or buy?" });
     const p = await loadStudioPrefs(null);
     expect(p.hook).toBe("Pass or buy?");
+  });
+
+  test("photoOn: a prefs blob saved before this field existed defaults to DEFAULT_PHOTO_ON", async () => {
+    await AsyncStorage.setItem(
+      "@valuiq_share_studio_prefs",
+      JSON.stringify({ handleEnabled: false, handle: "", hook: null })
+    );
+    const p = await loadStudioPrefs(null);
+    expect(p.photoOn).toBe(DEFAULT_PHOTO_ON);
+  });
+
+  test("photoOn: an explicit false round-trips", async () => {
+    await saveStudioPrefs({ handleEnabled: false, handle: "", hook: null, photoOn: false });
+    const p = await loadStudioPrefs(null);
+    expect(p.photoOn).toBe(false);
   });
 
   // ACCENT MUST NEVER PERSIST (v5, founder device bug): a lime swatch

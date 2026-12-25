@@ -64,6 +64,21 @@ export const BG_STYLES: BgStyle[] = ["blur", "dark", "tint"];
 export const DEFAULT_CUTOUT = false;
 export const DEFAULT_PHOTO_BORDER = true;
 
+// PHOTO ON/OFF (deal-ai-pro main@dc57bef: /api/share-card now accepts
+// noPhoto:true and renders a designed photo-less card) - default ON for any
+// row that actually has a photo; ShareStudio.tsx forces this off (and
+// disables the chip) for a row with no photo at all, rather than ever
+// surfacing resolveSharePhoto's "No photo available to share." error.
+export const DEFAULT_PHOTO_ON = true;
+
+// SHARE CAPTION TAGLINE - buyer-framed (not scanner-framed): the caption
+// that ships on every image share (ShareStudio.tsx's copyCaption/share, and
+// the auto-copy-after-share). Lives here (not inlined in the component) so
+// its wording has a unit test independent of the component tree - no
+// "scanner"/"free resale scanner"/"Search ValuIQ", no eBay mention, no
+// asking/listing-price talk, no hedge words. Must keep getvaluiq.com.
+export const CAPTION_TAGLINE = "Know before you buy. Scan it at getvaluiq.com, iOS + Android.";
+
 export interface PhotoAdjust {
   mode: PhotoMode;
   zoom: number; // 1..3

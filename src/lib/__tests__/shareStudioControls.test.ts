@@ -7,7 +7,7 @@
 import {
   initialStudioControls, setFormat, setActiveTab, setHook, setPhotoMode,
   setPhotoAdjust, resetPhotoAdjust, setAccent, toggleHandleEnabled,
-  setHandle, setHidePrice, setCutout, setPhotoBorder, setBgStyle,
+  setHandle, setHidePrice, setCutout, setPhotoBorder, setBgStyle, setPhotoOn,
   resetHookTab, resetPhotoTab, resetColorTab, resetMoreTab, resetAllTabs,
 } from "../shareStudioControls";
 
@@ -31,6 +31,27 @@ describe("initialStudioControls", () => {
   test("v7: always starts cutout off, border on, background blur - regardless of what an earlier session left them at", () => {
     const s = baseState();
     expect(s.cutout).toBe(false);
+    expect(s.photoBorder).toBe(true);
+    expect(s.bgStyle).toBe("blur");
+  });
+
+  test("photoOn defaults to true when the caller omits it, and respects an explicit false (no photo on this row)", () => {
+    const withPhoto = baseState();
+    expect(withPhoto.photoOn).toBe(true);
+
+    const noPhoto = initialStudioControls({
+      hook: "Would you flip it?", handleEnabled: false, handle: "", photoMode: "whole", accent: null,
+      photoOn: false,
+    });
+    expect(noPhoto.photoOn).toBe(false);
+  });
+});
+
+describe("setPhotoOn", () => {
+  test("touches only its own field", () => {
+    let s = baseState();
+    s = setPhotoOn(s, false);
+    expect(s.photoOn).toBe(false);
     expect(s.photoBorder).toBe(true);
     expect(s.bgStyle).toBe("blur");
   });
@@ -78,6 +99,7 @@ describe("per-tab Reset (v7, founder device finding #1: every option needs a res
     s = setCutout(s, true);
     s = setPhotoBorder(s, false);
     s = setBgStyle(s, "dark");
+    s = setPhotoOn(s, false);
 
     s = resetPhotoTab(s);
     expect(s.photoMode).toBe("whole");
@@ -87,6 +109,7 @@ describe("per-tab Reset (v7, founder device finding #1: every option needs a res
     expect(s.cutout).toBe(false);
     expect(s.photoBorder).toBe(true);
     expect(s.bgStyle).toBe("blur");
+    expect(s.photoOn).toBe(true);
     expect(s.hook).toBe("Yeah");
     expect(s.accent).toBe("#22d3ee");
   });

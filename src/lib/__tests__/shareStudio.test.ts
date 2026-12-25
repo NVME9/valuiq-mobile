@@ -9,6 +9,7 @@
 import {
   clampZoom, clampFocus, isValidAccentHex, formatFileSize,
   pickSurpriseAccent, ACCENT_SWATCHES, DEFAULT_BG_STYLE, DEFAULT_CUTOUT, DEFAULT_PHOTO_BORDER,
+  DEFAULT_PHOTO_ON, CAPTION_TAGLINE,
 } from "../shareStudio";
 
 describe("clampZoom / clampFocus - shared bounds", () => {
@@ -44,6 +45,30 @@ describe("v7 defaults - Background/Border/Cutout", () => {
     expect(DEFAULT_BG_STYLE).toBe("blur");
     expect(DEFAULT_PHOTO_BORDER).toBe(true);
     expect(DEFAULT_CUTOUT).toBe(false);
+  });
+});
+
+describe("DEFAULT_PHOTO_ON", () => {
+  test("defaults to on - a row with a real photo sends it unless the user (or the row itself) turns it off", () => {
+    expect(DEFAULT_PHOTO_ON).toBe(true);
+  });
+});
+
+// CAPTION_TAGLINE - buyer-framed, no scanner/eBay/asking-price language.
+describe("CAPTION_TAGLINE", () => {
+  const banned = [
+    "scanner", "free resale scanner", "search valuiq", "ebay",
+    "asking price", "listing price", "list price", "list it",
+  ];
+  test("contains none of the retired scanner/eBay/asking-price phrases", () => {
+    const lower = CAPTION_TAGLINE.toLowerCase();
+    for (const phrase of banned) {
+      expect(lower.includes(phrase)).toBe(false);
+    }
+  });
+
+  test("still points to getvaluiq.com", () => {
+    expect(CAPTION_TAGLINE).toContain("getvaluiq.com");
   });
 });
 
